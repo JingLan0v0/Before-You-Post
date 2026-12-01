@@ -130,6 +130,13 @@ body {
   z-index: 5;
 }
 
+/* hidden 属性显式隐藏，避免被上方 display:flex 规则覆盖；
+   元素未隐藏时仍由 .empty-state / .drag-overlay 的 flex 布局正常显示 */
+.empty-state[hidden],
+.drag-overlay[hidden] {
+  display: none;
+}
+
 /* 侧栏 */
 .side-pane {
   background: var(--surface);

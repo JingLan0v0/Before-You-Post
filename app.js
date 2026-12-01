@@ -115,13 +115,16 @@
   async function importFile(file) {
     if (!file) return;
 
+    // 每次收到新文件先更新导入序号，再校验类型，
+    // 以防上一次还在解码的图片随后覆盖当前状态
+    var seq = ++importSeq;
+
     // 类型校验
     if (!ACCEPT_RE.test(file.type)) {
       setStatus('仅支持 PNG 或 JPEG 图片，已保留当前图片', 'error');
       return;
     }
 
-    var seq = ++importSeq;
     var url = URL.createObjectURL(file);
     var img = null;
 
@@ -136,9 +139,18 @@
 
       var w = img.naturalWidth;
       var h = img.naturalHeight;
-      var tooLarge = w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS;
 
-      // 新图有效才替换：有已绘制遮盖时先确认
+      // 尺寸检查提前到更换确认与画布分配之前：
+      // 超限则提示并返回，保留当前图片和已添加的遮盖
+      if (w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) {
+        setStatus(
+          '图片尺寸过大（单边超过 ' + MAX_SIDE + ' 像素或总像素超过 2400 万），已保留当前图片与遮盖',
+          'error'
+        );
+        return;
+      }
+
+      // 有已绘制遮盖时，更换前先确认（此时尚未替换源图，取消即保留当前状态）
       if (masks.length > 0) {
         var ok = window.confirm('更换图片将清空已添加的遮盖，确定继续吗？');
         if (!ok) {
@@ -147,11 +159,16 @@
         }
       }
 
-      // 写入内存源画布（替换旧图、清空遮盖）
-      sourceCanvas.width = w;
-      sourceCanvas.height = h;
-      sourceCtx.drawImage(img, 0, 0);
+      // 先将有效的新图绘制到临时画布，成功后再替换源图及界面状态
+      var tmpCanvas = document.createElement('canvas');
+      tmpCanvas.width = w;
+      tmpCanvas.height = h;
+      var tmpCtx = tmpCanvas.getContext('2d');
+      tmpCtx.drawImage(img, 0, 0);
 
+      // 替换源图
+      sourceCanvas = tmpCanvas;
+      sourceCtx = tmpCtx;
       canvas.width = w;
       canvas.height = h;
 
@@ -160,18 +177,12 @@
       masks = [];
       draft = null;
       drawing = false;
+      activePointerId = null;
+      startPoint = null;
 
       updateUI();
       redraw();
-
-      if (tooLarge) {
-        setStatus(
-          '已载入，但图片尺寸较大（单边超过 ' + MAX_SIDE + ' 或总像素超过 2400 万），处理可能较慢',
-          'error'
-        );
-      } else {
-        setStatus('已载入 ' + file.name + '（' + w + ' × ' + h + '）', 'success');
-      }
+      setStatus('已载入 ' + file.name + '（' + w + ' × ' + h + '）', 'success');
     } catch (err) {
       if (seq !== importSeq) return;
       // 解码失败：保留已载入的图片和遮盖
@@ -189,13 +200,18 @@
   }
 
   // ---------- 坐标映射：DOM 坐标 -> 原图坐标 ----------
-  function toSourcePoint(clientX, clientY) {
+  // clampResult 为 false 时返回未取整/未限制的原图坐标（用于位移判定）
+  function toSourcePoint(clientX, clientY, clampResult) {
     var rect = canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
     var scaleX = sourceCanvas.width / rect.width;
     var scaleY = sourceCanvas.height / rect.height;
-    var x = clamp((clientX - rect.left) * scaleX, 0, sourceCanvas.width);
-    var y = clamp((clientY - rect.top) * scaleY, 0, sourceCanvas.height);
+    var x = (clientX - rect.left) * scaleX;
+    var y = (clientY - rect.top) * scaleY;
+    if (clampResult !== false) {
+      x = clamp(x, 0, sourceCanvas.width);
+      y = clamp(y, 0, sourceCanvas.height);
+    }
     return { x: x, y: y };
   }
 
@@ -239,15 +255,32 @@
     e.preventDefault();
   }
 
-  function finishDrawing(cancel) {
+  // 用 pointerup 的实际坐标确认遮盖：先以未取整坐标判定两轴都至少移动 1 个原图像素，
+  // 再取整生成矩形，避免单击或单轴拖动产生误遮盖
+  function commitDrawing(end, rawEnd) {
     if (!drawing) return;
     drawing = false;
     activePointerId = null;
 
-    if (!cancel && draft && draft.width > 0 && draft.height > 0) {
-      // 过滤没有可见面积或误点击的绘制；只保留已确认遮盖
-      masks.push({ x: draft.x, y: draft.y, width: draft.width, height: draft.height });
+    if (end && rawEnd && startPoint &&
+        Math.abs(rawEnd.x - startPoint.x) >= 1 &&
+        Math.abs(rawEnd.y - startPoint.y) >= 1) {
+      var rect = makeRect(startPoint, end);
+      if (rect.width > 0 && rect.height > 0) {
+        masks.push(rect);
+      }
     }
+    draft = null;
+    startPoint = null;
+    updateUI();
+    redraw();
+  }
+
+  // pointercancel 或意外失去指针捕获：只清理草稿，保留已有遮盖
+  function cancelDrawing() {
+    if (!drawing) return;
+    drawing = false;
+    activePointerId = null;
     draft = null;
     startPoint = null;
     updateUI();
@@ -256,18 +289,25 @@
 
   function onPointerUp(e) {
     if (e.pointerId !== activePointerId) return;
+    var end = toSourcePoint(e.clientX, e.clientY);
+    var rawEnd = toSourcePoint(e.clientX, e.clientY, false);
     try {
       canvas.releasePointerCapture(e.pointerId);
     } catch (err) {
       /* 忽略 */
     }
-    finishDrawing(false);
+    commitDrawing(end, rawEnd);
     e.preventDefault();
   }
 
   function onPointerCancel(e) {
     if (e.pointerId !== activePointerId) return;
-    finishDrawing(true);
+    cancelDrawing();
+  }
+
+  function onLostPointerCapture(e) {
+    if (e.pointerId !== activePointerId) return;
+    cancelDrawing();
   }
 
   // ---------- 导出 ----------
@@ -290,6 +330,11 @@
       octx.fillRect(m.x, m.y, m.width, m.height);
     }
 
+    // 在调用 toBlob 前从当前图片名生成导出文件名，
+    // 避免换图后旧的异步导出使用新图的名字
+    var base = imageInfo.name.replace(/\.[^.]+$/, '');
+    var outName = base + '-已打码.png';
+
     try {
       out.toBlob(function (blob) {
         if (!blob) {
@@ -297,8 +342,6 @@
           return;
         }
         var outUrl = URL.createObjectURL(blob);
-        var base = imageInfo.name.replace(/\.[^.]+$/, '');
-        var outName = base + '-已打码.png';
 
         var a = document.createElement('a');
         a.href = outUrl;
@@ -373,6 +416,7 @@
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('lostpointercapture', onLostPointerCapture);
 
     updateUI();
     redraw();
