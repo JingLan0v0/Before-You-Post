@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>发图前</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <h1>发图前</h1>
+    <p class="subtitle">在公开分享前，遮住截图里的个人信息</p>
+  </header>
+
+  <main class="app-main">
+    <section class="editor-pane" aria-label="编辑画布">
+      <div class="canvas-wrap" id="dropZone">
+        <canvas id="canvas" class="editor-canvas" tabindex="0" aria-label="图片编辑区，按住拖动可添加遮盖矩形"></canvas>
+        <div class="empty-state" id="emptyState">
+          <button type="button" class="btn btn-primary" id="selectBtn">选择图片</button>
+          <p class="empty-hint">把 PNG 或 JPG 拖到这里</p>
+        </div>
+        <div class="drag-overlay" id="dragOverlay" hidden>松开以导入图片</div>
+      </div>
+    </section>
+
+    <aside class="side-pane" aria-label="操作与图片信息">
+      <div class="actions">
+        <button type="button" class="btn" id="changeBtn" hidden>更换图片</button>
+        <button type="button" class="btn btn-primary" id="exportBtn" disabled>导出 PNG</button>
+      </div>
+
+      <dl class="info-list">
+        <div class="info-row">
+          <dt>文件</dt>
+          <dd id="fileName">—</dd>
+        </div>
+        <div class="info-row">
+          <dt>尺寸</dt>
+          <dd id="fileSize">—</dd>
+        </div>
+        <div class="info-row">
+          <dt>遮盖块数</dt>
+          <dd id="maskCount">0</dd>
+        </div>
+      </dl>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </aside>
+  </main>
+
+  <input type="file" id="fileInput" accept="image/png,image/jpeg" hidden>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
