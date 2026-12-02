@@ -437,6 +437,16 @@
   // 叙述句（如「请勿泄露取件码给其他人」）不作为字段
   var NARRATIVE_RE = /请勿|切勿|不要|勿|泄露|泄漏|告知|转发|分享|告诉|妥善保管|保管|注意|出示|输入|查看/;
 
+  // 取件码/验证码的值以这些状态词开头时，视为没有可用值
+  var STATUS_WORD_RE = /^(暂未生成|待生成|尚未生成|已失效|未生成|已过期|已使用|暂无)/;
+
+  // 相邻文字块以这些普通字段开头时，属于其他字段
+  var ORDINARY_LABEL_RE = /^(日期|时间|金额|价格|运费|合计|总计|小计|应付|实付|付款|下单时间|下单日期|创建时间|订单时间|发货时间|支付时间|交易时间)/;
+
+  // 日期、时间、金额格式不作为取件码/验证码
+  var DATE_RE = /(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})|(\d{4}年\d{1,2}月\d{1,2}日?)/;
+  var TIME_RE = /\d{1,2}[:：]\d{2}/;
+
   function hasNarrativeBefore(compact, pos) {
     return NARRATIVE_RE.test(compact.slice(Math.max(0, pos - 8), pos));
   }
@@ -560,19 +570,33 @@
 
   // 把标签后的值区段精炼为最终候选（号码类取具体号码，姓名/地址取整段）
   function refineValue(key, line, start, end) {
+    var segment = line.compact.slice(start, end);
+
+    if (key === 'pickup' || key === 'code') {
+      var value = segment.replace(/^[\s:：]+/, '');
+
+      // 状态词开头：视为没有可用值，不能跳过状态词去抓后面的数字
+      if (STATUS_WORD_RE.test(value)) return null;
+
+      // 同一行或相邻文字块是日期、金额等普通字段
+      if (ORDINARY_LABEL_RE.test(value)) return null;
+
+      // 日期、时间、金额（含小数/货币符号）不作为取件码或验证码
+      if (DATE_RE.test(value) || TIME_RE.test(value) || /[.元¥￥$]/.test(value)) return null;
+    }
+
     if (TOKEN_KEYS[key]) {
-      var tok = findFieldToken(key, line.compact.slice(start, end), start);
+      var tok = findFieldToken(key, segment, start);
       if (!tok) return null;
       var rect = rectFromCharRange(line, tok.start, tok.end);
       if (!rect) return null;
       return { text: tok.text, rect: rect };
     }
 
-    var text = line.compact.slice(start, end);
-    if (!isValidValue(key, text)) return null;
+    if (!isValidValue(key, segment)) return null;
     var r = rectFromCharRange(line, start, end);
     if (!r) return null;
-    return { text: text, rect: r };
+    return { text: segment, rect: r };
   }
 
   function isValidValue(key, text) {
