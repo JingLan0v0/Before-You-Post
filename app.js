@@ -28,6 +28,8 @@
   var applyBtn = document.getElementById('applyBtn');
   var autoHintEl = document.getElementById('autoHint');
   var exportHintEl = document.getElementById('exportHint');
+  var selectToolBtn = document.getElementById('selectTool');
+  var eraseToolBtn = document.getElementById('eraseTool');
 
   // ---------- 状态 ----------
   // 仅保存在内存中的源画布，存放解码后的原图
@@ -47,6 +49,12 @@
   var activePointerId = null;
   var startPoint = null; // {x, y} 原图坐标
   var draft = null; // {x, y, width, height}
+
+  // 当前工具：select 框选 | erase 橡皮擦
+  var tool = 'select';
+  var erasePointerId = null;
+  var eraseStart = null; // {x, y} 原图坐标
+  var eraseMoved = false;
 
   // ---------- 工具 ----------
   function clamp(v, min, max) {
@@ -117,6 +125,10 @@
     exportBtn.title = gate.ok ? '导出已打码的 PNG' : gate.reason;
     applyBtn.disabled = !hasImage || checked === 0;
 
+    // 没有已应用的遮盖块时禁用橡皮擦，并回到框选模式
+    eraseToolBtn.disabled = masks.length === 0;
+    if (masks.length === 0 && tool === 'erase') setTool('select');
+
     if (!hasImage || gate.ok) {
       exportHintEl.hidden = true;
       exportHintEl.textContent = '';
@@ -126,43 +138,37 @@
     }
   }
 
-  // ---------- 遮盖样式：低饱和灰紫色马赛克 ----------
-  // 颜色只取自固定调色板，不从原图采样；用方格坐标决定颜色，保证每次重绘一致
-  var MOSAIC_COLORS = ['#77728C', '#9691A8', '#B5B0C4', '#D0CCD9'];
-  var MOSAIC_CELL = 8;
-
-  function mosaicCellIndex(gx, gy) {
-    var h = Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return (h >>> 0) % MOSAIC_COLORS.length;
+  // ---------- 遮盖样式：完全不透明的纯黑 ----------
+  // 画布预览与 PNG 导出共用同一个绘制函数
+  function drawMask(targetCtx, m) {
+    targetCtx.fillStyle = '#000000';
+    targetCtx.fillRect(m.x, m.y, m.width, m.height);
   }
 
-  // 画布预览与 PNG 导出共用：先铺满底色，再按坐标铺小方格，边缘方格裁切到选区内
-  function drawMask(targetCtx, m) {
-    var x0 = m.x;
-    var y0 = m.y;
-    var x1 = m.x + m.width;
-    var y1 = m.y + m.height;
-    if (x1 <= x0 || y1 <= y0) return;
+  // ---------- 工具切换：框选 / 橡皮擦 ----------
+  function setTool(next) {
+    // 没有已应用的遮盖块时不能使用橡皮擦
+    if (next === 'erase' && masks.length === 0) next = 'select';
+    tool = next;
+    selectToolBtn.setAttribute('aria-pressed', tool === 'select' ? 'true' : 'false');
+    eraseToolBtn.setAttribute('aria-pressed', tool === 'erase' ? 'true' : 'false');
+    canvas.classList.toggle('is-erasing', tool === 'erase');
+  }
 
-    targetCtx.fillStyle = MOSAIC_COLORS[0];
-    targetCtx.fillRect(x0, y0, x1 - x0, y1 - y0);
-
-    var gx0 = Math.floor(x0 / MOSAIC_CELL);
-    var gy0 = Math.floor(y0 / MOSAIC_CELL);
-    var gx1 = Math.ceil(x1 / MOSAIC_CELL);
-    var gy1 = Math.ceil(y1 / MOSAIC_CELL);
-
-    for (var gy = gy0; gy < gy1; gy++) {
-      var cy = Math.max(y0, gy * MOSAIC_CELL);
-      var cy1 = Math.min(y1, (gy + 1) * MOSAIC_CELL);
-      if (cy1 <= cy) continue;
-      for (var gx = gx0; gx < gx1; gx++) {
-        var cx = Math.max(x0, gx * MOSAIC_CELL);
-        var cx1 = Math.min(x1, (gx + 1) * MOSAIC_CELL);
-        if (cx1 <= cx) continue;
-        targetCtx.fillStyle = MOSAIC_COLORS[mosaicCellIndex(gx, gy)];
-        targetCtx.fillRect(cx, cy, cx1 - cx, cy1 - cy);
+  // 从 masks 末尾（最上层）开始命中测试，只删除第一块命中的遮盖
+  function eraseAt(p) {
+    for (var i = masks.length - 1; i >= 0; i--) {
+      var m = masks[i];
+      if (p.x >= m.x && p.x <= m.x + m.width && p.y >= m.y && p.y <= m.y + m.height) {
+        masks.splice(i, 1);
+        if (masks.length === 0) setTool('select');
+        updateUI();
+        redraw();
+        setStatus(
+          masks.length ? '已删除 1 处遮盖，还剩 ' + masks.length + ' 处' : '已删除最后 1 处遮盖',
+          'success'
+        );
+        return;
       }
     }
   }
@@ -320,6 +326,10 @@
       drawing = false;
       activePointerId = null;
       startPoint = null;
+      erasePointerId = null;
+      eraseStart = null;
+      eraseMoved = false;
+      setTool('select');
 
       updateUI();
       redraw();
@@ -368,7 +378,7 @@
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
   }
 
-  // ---------- Pointer Events 绘制 ----------
+  // ---------- Pointer Events 绘制与擦除 ----------
   function onPointerDown(e) {
     if (!hasImage) return;
     if (!e.isPrimary) return;
@@ -376,6 +386,21 @@
 
     var p = toSourcePoint(e.clientX, e.clientY);
     if (!p) return;
+
+    // 橡皮擦：记录按下位置，仅在未拖动的点击/轻触结束时删除
+    if (tool === 'erase') {
+      if (!masks.length) return;
+      erasePointerId = e.pointerId;
+      eraseStart = p;
+      eraseMoved = false;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (err) {
+        /* 忽略不支持 */
+      }
+      e.preventDefault();
+      return;
+    }
 
     drawing = true;
     activePointerId = e.pointerId;
@@ -391,6 +416,17 @@
   }
 
   function onPointerMove(e) {
+    // 橡皮擦：移动超过阈值视为拖动，取消本次擦除
+    if (erasePointerId !== null && e.pointerId === erasePointerId) {
+      var ep = toSourcePoint(e.clientX, e.clientY);
+      if (ep && eraseStart &&
+          (Math.abs(ep.x - eraseStart.x) >= 2 || Math.abs(ep.y - eraseStart.y) >= 2)) {
+        eraseMoved = true;
+      }
+      e.preventDefault();
+      return;
+    }
+
     if (!drawing || e.pointerId !== activePointerId) return;
     var p = toSourcePoint(e.clientX, e.clientY);
     if (!p) return;
@@ -432,6 +468,23 @@
   }
 
   function onPointerUp(e) {
+    // 橡皮擦：只有未拖动的点击才删除整块遮盖
+    if (erasePointerId !== null && e.pointerId === erasePointerId) {
+      var ep = toSourcePoint(e.clientX, e.clientY);
+      var shouldErase = !eraseMoved;
+      erasePointerId = null;
+      eraseStart = null;
+      eraseMoved = false;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (err) {
+        /* 忽略 */
+      }
+      if (shouldErase && ep) eraseAt(ep);
+      e.preventDefault();
+      return;
+    }
+
     if (e.pointerId !== activePointerId) return;
     var end = toSourcePoint(e.clientX, e.clientY);
     var rawEnd = toSourcePoint(e.clientX, e.clientY, false);
@@ -445,11 +498,23 @@
   }
 
   function onPointerCancel(e) {
+    if (erasePointerId !== null && e.pointerId === erasePointerId) {
+      erasePointerId = null;
+      eraseStart = null;
+      eraseMoved = false;
+      return;
+    }
     if (e.pointerId !== activePointerId) return;
     cancelDrawing();
   }
 
   function onLostPointerCapture(e) {
+    if (erasePointerId !== null && e.pointerId === erasePointerId) {
+      erasePointerId = null;
+      eraseStart = null;
+      eraseMoved = false;
+      return;
+    }
     if (e.pointerId !== activePointerId) return;
     cancelDrawing();
   }
@@ -611,7 +676,7 @@
     out.height = sourceCanvas.height;
     var octx = out.getContext('2d');
 
-    // 绘制源图 + 所有已确认遮盖（马赛克）。不包含草稿与选区边框。
+    // 绘制源图 + 所有已确认遮盖（纯黑不透明）。不包含草稿与选区边框。
     octx.drawImage(sourceCanvas, 0, 0);
     for (var i = 0; i < masks.length; i++) {
       drawMask(octx, masks[i]);
@@ -680,6 +745,12 @@
     changeBtn.addEventListener('click', openFilePicker);
     exportBtn.addEventListener('click', exportPng);
     applyBtn.addEventListener('click', applyCandidates);
+    selectToolBtn.addEventListener('click', function () {
+      setTool('select');
+    });
+    eraseToolBtn.addEventListener('click', function () {
+      setTool('erase');
+    });
 
     fileInput.addEventListener('change', function () {
       if (fileInput.files && fileInput.files.length > 0) {

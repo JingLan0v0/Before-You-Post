@@ -14,6 +14,10 @@
 
   <main class="app-main">
     <section class="editor-pane" aria-label="编辑画布">
+      <div class="tool-bar" role="toolbar" aria-label="遮盖工具">
+        <button type="button" class="tool-btn" id="selectTool" aria-pressed="true">框选</button>
+        <button type="button" class="tool-btn" id="eraseTool" aria-pressed="false" disabled>橡皮擦</button>
+      </div>
       <div class="canvas-wrap" id="dropZone">
         <canvas id="canvas" class="editor-canvas" tabindex="0" aria-label="图片编辑区，按住拖动可添加遮盖矩形"></canvas>
         <div class="empty-state" id="emptyState">
