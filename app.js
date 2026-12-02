@@ -53,7 +53,8 @@
   // 当前工具：select 框选 | erase 橡皮擦
   var tool = 'select';
   var erasePointerId = null;
-  var eraseStart = null; // {x, y} 原图坐标
+  var eraseStartClient = null; // 按下时的屏幕 CSS 坐标 {x, y}
+  var eraseTolerance = 4; // 屏幕 CSS 像素：鼠标 4，触摸 8
   var eraseMoved = false;
 
   // ---------- 工具 ----------
@@ -327,7 +328,7 @@
       activePointerId = null;
       startPoint = null;
       erasePointerId = null;
-      eraseStart = null;
+      eraseStartClient = null;
       eraseMoved = false;
       setTool('select');
 
@@ -387,11 +388,12 @@
     var p = toSourcePoint(e.clientX, e.clientY);
     if (!p) return;
 
-    // 橡皮擦：记录按下位置，仅在未拖动的点击/轻触结束时删除
+    // 橡皮擦：记录按下时的屏幕坐标，按指针类型设置屏幕 CSS 像素容差
     if (tool === 'erase') {
       if (!masks.length) return;
       erasePointerId = e.pointerId;
-      eraseStart = p;
+      eraseStartClient = { x: e.clientX, y: e.clientY };
+      eraseTolerance = e.pointerType === 'touch' ? 8 : 4;
       eraseMoved = false;
       try {
         canvas.setPointerCapture(e.pointerId);
@@ -416,12 +418,12 @@
   }
 
   function onPointerMove(e) {
-    // 橡皮擦：移动超过阈值视为拖动，取消本次擦除
+    // 橡皮擦：屏幕 CSS 像素距离超过容差即视为拖动，本次手势不能再删除
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
-      var ep = toSourcePoint(e.clientX, e.clientY);
-      if (ep && eraseStart &&
-          (Math.abs(ep.x - eraseStart.x) >= 2 || Math.abs(ep.y - eraseStart.y) >= 2)) {
-        eraseMoved = true;
+      if (eraseStartClient) {
+        var dx = e.clientX - eraseStartClient.x;
+        var dy = e.clientY - eraseStartClient.y;
+        if (dx * dx + dy * dy > eraseTolerance * eraseTolerance) eraseMoved = true;
       }
       e.preventDefault();
       return;
@@ -468,19 +470,35 @@
   }
 
   function onPointerUp(e) {
-    // 橡皮擦：只有未拖动的点击才删除整块遮盖
+    // 橡皮擦：松开时再次比较按下位置，覆盖全程没有 pointermove 的情况
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
-      var ep = toSourcePoint(e.clientX, e.clientY);
-      var shouldErase = !eraseMoved;
+      var moved = eraseMoved;
+      if (eraseStartClient) {
+        var dx = e.clientX - eraseStartClient.x;
+        var dy = e.clientY - eraseStartClient.y;
+        if (dx * dx + dy * dy > eraseTolerance * eraseTolerance) moved = true;
+      }
+
+      // 松开在画布外时只清理状态，不做命中测试
+      var cr = canvas.getBoundingClientRect();
+      var inside = cr.width > 0 && cr.height > 0 &&
+        e.clientX >= cr.left && e.clientX <= cr.right &&
+        e.clientY >= cr.top && e.clientY <= cr.bottom;
+
       erasePointerId = null;
-      eraseStart = null;
+      eraseStartClient = null;
       eraseMoved = false;
+      eraseTolerance = 4;
       try {
         canvas.releasePointerCapture(e.pointerId);
       } catch (err) {
         /* 忽略 */
       }
-      if (shouldErase && ep) eraseAt(ep);
+
+      if (!moved && inside) {
+        var p = toSourcePoint(e.clientX, e.clientY);
+        if (p) eraseAt(p);
+      }
       e.preventDefault();
       return;
     }
@@ -500,8 +518,9 @@
   function onPointerCancel(e) {
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
       erasePointerId = null;
-      eraseStart = null;
+      eraseStartClient = null;
       eraseMoved = false;
+      eraseTolerance = 4;
       return;
     }
     if (e.pointerId !== activePointerId) return;
@@ -511,8 +530,9 @@
   function onLostPointerCapture(e) {
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
       erasePointerId = null;
-      eraseStart = null;
+      eraseStartClient = null;
       eraseMoved = false;
+      eraseTolerance = 4;
       return;
     }
     if (e.pointerId !== activePointerId) return;
