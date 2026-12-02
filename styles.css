@@ -294,6 +294,29 @@ body {
   word-break: break-word;
 }
 
+.export-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+  word-break: break-word;
+}
+
+.export-hint[hidden] {
+  display: none;
+}
+
+/* 复核提示 */
+.review-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #e2ddf3;
+  border-radius: 8px;
+  background: #f6f4fb;
+  color: #5f4f9a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* 信息列表 */
 .info-list {
   margin: 0;

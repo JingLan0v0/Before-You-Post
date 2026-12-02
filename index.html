@@ -28,6 +28,7 @@
       <div class="actions">
         <button type="button" class="btn" id="changeBtn" hidden>更换图片</button>
         <button type="button" class="btn btn-primary" id="exportBtn" disabled>导出 PNG</button>
+        <p class="export-hint" id="exportHint" hidden></p>
       </div>
 
       <section class="auto-section" aria-label="自动识别">
@@ -55,6 +56,8 @@
           <dd id="maskCount">0</dd>
         </div>
       </dl>
+
+      <p class="review-note">导出前请再检查：昵称、头像、二维码和条形码是否需要遮盖。</p>
 
       <p id="status" class="status" role="status" aria-live="polite"></p>
     </aside>

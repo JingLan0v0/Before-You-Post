@@ -27,6 +27,7 @@
   var ocrProgressEl = document.getElementById('ocrProgress');
   var applyBtn = document.getElementById('applyBtn');
   var autoHintEl = document.getElementById('autoHint');
+  var exportHintEl = document.getElementById('exportHint');
 
   // ---------- 状态 ----------
   // 仅保存在内存中的源画布，存放解码后的原图
@@ -39,6 +40,7 @@
   var importSeq = 0; // 导入序号，防止较早解码覆盖较新选择
   var candidates = []; // 自动识别候选：{id, key, category, text, rect, checked}
   var scanToken = 0; // 自动识别序号，换图或重新扫描时递增
+  var ocrState = 'idle'; // idle | scanning | done | error | unavailable
 
   // 当前正在绘制的草稿
   var drawing = false;
@@ -58,6 +60,41 @@
     else if (type === 'error') statusEl.classList.add('is-error');
   }
 
+  function checkedCount() {
+    var n = 0;
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].checked) n++;
+    }
+    return n;
+  }
+
+  // 统一导出条件：按钮状态和 exportPng 入口都调用这里
+  function canExport() {
+    var pending = checkedCount();
+
+    if (!hasImage) {
+      return { ok: false, reason: '请先导入图片' };
+    }
+    if (ocrState === 'scanning') {
+      return { ok: false, reason: '自动识别进行中，完成后再导出' };
+    }
+    if (masks.length === 0 && pending > 0) {
+      return { ok: false, reason: '请先应用已勾选的 ' + pending + ' 个识别框，或手动框选遮盖' };
+    }
+    if (masks.length === 0) {
+      return {
+        ok: false,
+        reason: (ocrState === 'error' || ocrState === 'unavailable')
+          ? '自动识别未完成，请手动框选需要遮盖的内容'
+          : '请先添加遮盖（识别框或手动框选）'
+      };
+    }
+    if (pending > 0) {
+      return { ok: false, reason: '还有 ' + pending + ' 个已勾选的识别框未应用，请先「一键打码」或取消勾选' };
+    }
+    return { ok: true, reason: '' };
+  }
+
   // ---------- UI 同步 ----------
   function updateUI() {
     emptyState.hidden = hasImage;
@@ -71,15 +108,22 @@
       fileNameEl.textContent = '—';
       fileSizeEl.textContent = '—';
     }
-    var checked = 0;
-    for (var i = 0; i < candidates.length; i++) {
-      if (candidates[i].checked) checked++;
-    }
+    var checked = checkedCount();
+    var gate = canExport();
 
     maskCountEl.textContent = String(masks.length);
     candidateCountEl.textContent = candidates.length ? (checked + ' / ' + candidates.length) : '—';
-    exportBtn.disabled = !hasImage || masks.length === 0;
+    exportBtn.disabled = !gate.ok;
+    exportBtn.title = gate.ok ? '导出已打码的 PNG' : gate.reason;
     applyBtn.disabled = !hasImage || checked === 0;
+
+    if (!hasImage || gate.ok) {
+      exportHintEl.hidden = true;
+      exportHintEl.textContent = '';
+    } else {
+      exportHintEl.hidden = false;
+      exportHintEl.textContent = gate.reason;
+    }
   }
 
   // ---------- 重绘显示画布 ----------
@@ -222,6 +266,7 @@
       if (window.FaTuQianOcr) window.FaTuQianOcr.cancel();
       scanToken++;
       candidates = [];
+      ocrState = 'idle';
 
       // 替换源图
       sourceCanvas = tmpCanvas;
@@ -435,19 +480,23 @@
     scanToken++;
     var myToken = scanToken;
     renderCandidates();
-    updateUI();
-    redraw();
 
     var ocr = window.FaTuQianOcr;
     if (!ocr || !ocr.isAvailable()) {
+      ocrState = 'unavailable';
       setScanState(false);
       autoHintEl.hidden = false;
       autoHintEl.textContent = '未加载 OCR 引擎（请用本地 HTTP 预览），可继续手动框选遮盖。';
+      updateUI();
+      redraw();
       return;
     }
 
+    ocrState = 'scanning';
     autoHintEl.hidden = true;
     setScanState(true, '准备识别…');
+    updateUI();
+    redraw();
 
     var scanCanvas = sourceCanvas;
     ocr.scan(scanCanvas, {
@@ -461,6 +510,7 @@
       setScanState(false);
       if (!res || res.stale) return;
 
+      ocrState = 'done';
       candidates = res.candidates || [];
       renderCandidates();
       updateUI();
@@ -475,10 +525,13 @@
       }
     }).catch(function (err) {
       if (myToken !== scanToken) return;
+      ocrState = 'error';
       setScanState(false);
       autoHintEl.hidden = false;
-      autoHintEl.textContent = '自动识别失败，可继续手动框选遮盖。';
-      setStatus('自动识别失败：' + ((err && err.message) || '未知错误'), 'error');
+      autoHintEl.textContent = '自动识别未完成，可继续手动框选遮盖并预览核对。';
+      setStatus('自动识别未完成：' + ((err && err.message) || '未知错误') + '；已保留手动打码与预览核对', 'error');
+      updateUI();
+      redraw();
     });
   }
 
@@ -508,8 +561,9 @@
 
   // ---------- 导出 ----------
   function exportPng() {
-    if (!hasImage || masks.length === 0) {
-      setStatus('没有可导出的内容', 'error');
+    var gate = canExport();
+    if (!gate.ok) {
+      setStatus(gate.reason, 'error');
       return;
     }
 

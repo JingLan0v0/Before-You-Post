@@ -233,7 +233,11 @@
   var FIELD_DEFS = [
     { key: 'address', re: /收件地址|收货地址|详细地址|地址/ },
     { key: 'tracking', re: /运单号|快递单号|物流单号|运单编号|快递号/ },
+    { key: 'order', re: /订单编号|订单号码|订单号/ },
     { key: 'pickup', re: /取件码|取货码|提货码|取件号/ },
+    { key: 'idcard', re: /身份证号码|身份证号/ },
+    { key: 'bankcard', re: /银行卡号|借记卡号|信用卡号/ },
+    { key: 'code', re: /短信验证码|验证码/ },
     { key: 'phone', re: /收件电话|联系电话|手机号码|手机号|电话号码|手机|电话/ },
     { key: 'name', re: /收件人|收货人|联系人|收件姓名|姓名/ }
   ];
@@ -243,10 +247,17 @@
     phone: '手机号',
     address: '地址',
     tracking: '运单号',
-    pickup: '取件码'
+    order: '订单号',
+    pickup: '取件码',
+    idcard: '身份证号',
+    bankcard: '银行卡号',
+    code: '验证码'
   };
 
-  var KEY_ORDER = { name: 0, phone: 1, address: 2, tracking: 3, pickup: 4 };
+  var KEY_ORDER = {
+    name: 0, phone: 1, idcard: 2, bankcard: 3, address: 4,
+    tracking: 5, order: 6, pickup: 7, code: 8
+  };
 
   function findLabels(compact) {
     var all = [];
@@ -422,22 +433,153 @@
     return best;
   }
 
+  // ---------- 号码类字段的取值 ----------
+  // 叙述句（如「请勿泄露取件码给其他人」）不作为字段
+  var NARRATIVE_RE = /请勿|切勿|不要|勿|泄露|泄漏|告知|转发|分享|告诉|妥善保管|保管|注意|出示|输入|查看/;
+
+  function hasNarrativeBefore(compact, pos) {
+    return NARRATIVE_RE.test(compact.slice(Math.max(0, pos - 8), pos));
+  }
+
+  // 扫描连续允许字符片段，并去掉首尾空格/连字符
+  function scanCharSpans(seg, allowedRe) {
+    var spans = [];
+    var cur = null;
+    for (var i = 0; i < seg.length; i++) {
+      var ch = seg.charAt(i);
+      if (allowedRe.test(ch)) {
+        if (!cur) cur = { start: i, end: i + 1, raw: '' };
+        cur.end = i + 1;
+        cur.raw += ch;
+      } else if (cur) {
+        spans.push(cur);
+        cur = null;
+      }
+    }
+    if (cur) spans.push(cur);
+
+    var out = [];
+    for (var j = 0; j < spans.length; j++) {
+      var s = spans[j];
+      var a = 0;
+      var b = s.raw.length;
+      while (a < b && /[\s\-]/.test(s.raw.charAt(a))) a++;
+      while (b > a && /[\s\-]/.test(s.raw.charAt(b - 1))) b--;
+      if (b > a) {
+        out.push({ start: s.start + a, end: s.start + b, text: s.raw.slice(a, b) });
+      }
+    }
+    return out;
+  }
+
+  // 在值区段内定位符合字段格式的号码，返回原图字符区间
+  function findFieldToken(key, seg, offset) {
+    var i, s, spans;
+
+    if (key === 'phone') {
+      var runs = scanDigitRuns(seg);
+      for (i = 0; i < runs.length; i++) {
+        var digits = runs[i].digits;
+        if (isMobileDigits(digits) || (digits.length >= 7 && digits.length <= 15)) {
+          return {
+            start: offset + runs[i].first,
+            end: offset + runs[i].last + 1,
+            text: seg.slice(runs[i].first, runs[i].last + 1)
+          };
+        }
+      }
+      return null;
+    }
+
+    if (key === 'idcard') {
+      spans = scanCharSpans(seg, /[0-9Xx ]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        var id = s.text.replace(/\s+/g, '');
+        if (/^\d{15}$/.test(id) || /^\d{17}[\dXx]$/.test(id)) {
+          return { start: offset + s.start, end: offset + s.end, text: id };
+        }
+      }
+      return null;
+    }
+
+    if (key === 'bankcard') {
+      spans = scanCharSpans(seg, /[0-9 \-]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        var card = s.text.replace(/[\s-]+/g, '');
+        if (/^\d{12,19}$/.test(card)) {
+          return { start: offset + s.start, end: offset + s.end, text: s.text };
+        }
+      }
+      return null;
+    }
+
+    if (key === 'code') {
+      spans = scanCharSpans(seg, /[0-9A-Za-z]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        if (s.text.length >= 4 && s.text.length <= 8 && /\d/.test(s.text)) {
+          return { start: offset + s.start, end: offset + s.end, text: s.text };
+        }
+      }
+      return null;
+    }
+
+    if (key === 'pickup') {
+      spans = scanCharSpans(seg, /[0-9A-Za-z \-]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        var pickup = s.text.replace(/[\s-]+/g, '');
+        if (pickup.length >= 2 && pickup.length <= 20 && /\d/.test(pickup)) {
+          return { start: offset + s.start, end: offset + s.end, text: s.text };
+        }
+      }
+      return null;
+    }
+
+    if (key === 'tracking' || key === 'order') {
+      spans = scanCharSpans(seg, /[0-9A-Za-z \-]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        var num = s.text.replace(/[\s-]+/g, '');
+        if (num.length >= 6 && num.length <= 40 && /\d/.test(num)) {
+          return { start: offset + s.start, end: offset + s.end, text: s.text };
+        }
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  var TOKEN_KEYS = {
+    phone: true, idcard: true, bankcard: true,
+    code: true, pickup: true, tracking: true, order: true
+  };
+
+  // 把标签后的值区段精炼为最终候选（号码类取具体号码，姓名/地址取整段）
+  function refineValue(key, line, start, end) {
+    if (TOKEN_KEYS[key]) {
+      var tok = findFieldToken(key, line.compact.slice(start, end), start);
+      if (!tok) return null;
+      var rect = rectFromCharRange(line, tok.start, tok.end);
+      if (!rect) return null;
+      return { text: tok.text, rect: rect };
+    }
+
+    var text = line.compact.slice(start, end);
+    if (!isValidValue(key, text)) return null;
+    var r = rectFromCharRange(line, start, end);
+    if (!r) return null;
+    return { text: text, rect: r };
+  }
+
   function isValidValue(key, text) {
     var t = String(text || '').replace(/\s+/g, '');
     if (!t) return false;
-    if (key === 'name') return t.length >= 1 && t.length <= 24;
-    if (key === 'phone') {
-      // 有「手机号」标签时放宽：7~15 位数字即视为号码（测试图常使用全 0 占位）
-      if (normalizePhoneText(t)) return true;
-      var runs = scanDigitRuns(t);
-      for (var i = 0; i < runs.length; i++) {
-        if (runs[i].digits.length >= 7 && runs[i].digits.length <= 15) return true;
-      }
-      return false;
-    }
+    if (key === 'name') return t.length <= 24 && !/信息|详情|资料/.test(t);
     if (key === 'address') return t.length >= 4;
-    if (key === 'tracking') return t.length >= 6;
-    if (key === 'pickup') return t.length >= 2;
     return true;
   }
 
@@ -507,14 +649,18 @@
 
       for (var j = 0; j < labels.length; j++) {
         var lab = labels[j];
+
+        // 叙述句中的「取件码」「验证码」不参与识别
+        if ((lab.key === 'pickup' || lab.key === 'code') && hasNarrativeBefore(line.compact, lab.start)) {
+          continue;
+        }
+
         var limit = (j + 1 < labels.length) ? labels[j + 1].start : line.compact.length;
         var range = trimRange(line.compact, lab.end, limit);
-        var text = '';
-        var rect = null;
+        var picked = null;
 
         if (range.end > range.start) {
-          text = line.compact.slice(range.start, range.end);
-          rect = rectFromCharRange(line, range.start, range.end);
+          picked = refineValue(lab.key, line, range.start, range.end);
         } else {
           var next = findNeighborLine(lines, line);
           if (next) {
@@ -523,14 +669,13 @@
             var end = nextLabels.length ? nextLabels[0].start : next.compact.length;
             var nextRange = trimRange(next.compact, lead.start, end);
             if (nextRange.end > nextRange.start) {
-              text = next.compact.slice(nextRange.start, nextRange.end);
-              rect = rectFromCharRange(next, nextRange.start, nextRange.end);
+              picked = refineValue(lab.key, next, nextRange.start, nextRange.end);
             }
           }
         }
 
-        if (text && isValidValue(lab.key, text)) {
-          pushCandidate(out, lab.key, text, rect, imgW, imgH);
+        if (picked) {
+          pushCandidate(out, lab.key, picked.text, picked.rect, imgW, imgH);
         }
       }
 
