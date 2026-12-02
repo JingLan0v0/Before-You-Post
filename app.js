@@ -22,6 +22,11 @@
   var fileSizeEl = document.getElementById('fileSize');
   var maskCountEl = document.getElementById('maskCount');
   var statusEl = document.getElementById('status');
+  var candidateCountEl = document.getElementById('candidateCount');
+  var candidateListEl = document.getElementById('candidateList');
+  var ocrProgressEl = document.getElementById('ocrProgress');
+  var applyBtn = document.getElementById('applyBtn');
+  var autoHintEl = document.getElementById('autoHint');
 
   // ---------- 状态 ----------
   // 仅保存在内存中的源画布，存放解码后的原图
@@ -32,6 +37,8 @@
   var imageInfo = { name: '', width: 0, height: 0 };
   var masks = []; // 已确认遮盖：{x, y, width, height}
   var importSeq = 0; // 导入序号，防止较早解码覆盖较新选择
+  var candidates = []; // 自动识别候选：{id, key, category, text, rect, checked}
+  var scanToken = 0; // 自动识别序号，换图或重新扫描时递增
 
   // 当前正在绘制的草稿
   var drawing = false;
@@ -64,8 +71,15 @@
       fileNameEl.textContent = '—';
       fileSizeEl.textContent = '—';
     }
+    var checked = 0;
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].checked) checked++;
+    }
+
     maskCountEl.textContent = String(masks.length);
+    candidateCountEl.textContent = candidates.length ? (checked + ' / ' + candidates.length) : '—';
     exportBtn.disabled = !hasImage || masks.length === 0;
+    applyBtn.disabled = !hasImage || checked === 0;
   }
 
   // ---------- 重绘显示画布 ----------
@@ -83,6 +97,9 @@
       ctx.fillRect(m.x, m.y, m.width, m.height);
     }
 
+    // 自动识别候选框（仅显示，不写入导出）
+    drawCandidates();
+
     // 当前草稿预览：半透明填充 + 边框（仅用于预览，不写入导出）
     if (draft) {
       ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
@@ -91,6 +108,41 @@
       ctx.lineWidth = 1.5;
       ctx.strokeRect(draft.x + 0.5, draft.y + 0.5, draft.width - 1, draft.height - 1);
     }
+  }
+
+  // 候选框只画在显示画布上，导出时不会出现
+  function drawCandidates() {
+    if (!candidates.length) return;
+
+    var k = Math.max(1, canvas.width / 900);
+    ctx.save();
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      var r = c.rect;
+
+      ctx.setLineDash(c.checked ? [] : [6 * k, 4 * k]);
+      ctx.lineWidth = 2 * k;
+      ctx.strokeStyle = c.checked ? '#c9bdf0' : 'rgba(255, 255, 255, 0.5)';
+      ctx.strokeRect(r.x, r.y, Math.max(1, r.width), Math.max(1, r.height));
+      ctx.setLineDash([]);
+
+      var fontSize = Math.max(12, Math.round(13 * k));
+      ctx.font = fontSize + 'px -apple-system, "Microsoft YaHei", sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+
+      var tw = ctx.measureText(c.category).width + 8 * k;
+      var th = fontSize + 6 * k;
+      var tx = r.x;
+      var ty = r.y - th - 2 * k;
+      if (ty < 0) ty = r.y + 2 * k;
+
+      ctx.fillStyle = c.checked ? 'rgba(124, 107, 181, 0.92)' : 'rgba(64, 64, 72, 0.78)';
+      ctx.fillRect(tx, ty, tw, th);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(c.category, tx + 4 * k, ty + th / 2);
+    }
+    ctx.restore();
   }
 
   // ---------- 导入 ----------
@@ -166,6 +218,11 @@
       var tmpCtx = tmpCanvas.getContext('2d');
       tmpCtx.drawImage(img, 0, 0);
 
+      // 换图：终止旧图的识别并清空旧候选，避免旧框画到新图上
+      if (window.FaTuQianOcr) window.FaTuQianOcr.cancel();
+      scanToken++;
+      candidates = [];
+
       // 替换源图
       sourceCanvas = tmpCanvas;
       sourceCtx = tmpCtx;
@@ -183,6 +240,9 @@
       updateUI();
       redraw();
       setStatus('已载入 ' + file.name + '（' + w + ' × ' + h + '）', 'success');
+
+      // 导入成功后自动扫描
+      startAutoScan();
     } catch (err) {
       if (seq !== importSeq) return;
       // 解码失败：保留已载入的图片和遮盖
@@ -310,6 +370,142 @@
     cancelDrawing();
   }
 
+  // ---------- 自动识别 ----------
+  function setScanState(active, text) {
+    if (active) {
+      ocrProgressEl.hidden = false;
+      ocrProgressEl.textContent = text || '正在识别…';
+    } else {
+      ocrProgressEl.hidden = true;
+      ocrProgressEl.textContent = '';
+    }
+  }
+
+  function renderCandidates() {
+    candidateListEl.innerHTML = '';
+    if (!candidates.length) {
+      autoHintEl.hidden = false;
+      return;
+    }
+    autoHintEl.hidden = true;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      var li = document.createElement('li');
+      li.className = 'candidate';
+
+      var label = document.createElement('label');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = c.checked;
+      cb.setAttribute('data-id', c.id);
+      cb.addEventListener('change', onCandidateToggle);
+
+      var cat = document.createElement('span');
+      cat.className = 'cand-cat';
+      cat.textContent = c.category;
+
+      var txt = document.createElement('span');
+      txt.className = 'cand-text';
+      txt.textContent = c.text;
+      txt.title = c.text;
+
+      label.appendChild(cb);
+      label.appendChild(cat);
+      label.appendChild(txt);
+      li.appendChild(label);
+      candidateListEl.appendChild(li);
+    }
+  }
+
+  function onCandidateToggle(e) {
+    var id = e.target.getAttribute('data-id');
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].id === id) {
+        candidates[i].checked = !!e.target.checked;
+        break;
+      }
+    }
+    updateUI();
+    redraw();
+  }
+
+  function startAutoScan() {
+    candidates = [];
+    scanToken++;
+    var myToken = scanToken;
+    renderCandidates();
+    updateUI();
+    redraw();
+
+    var ocr = window.FaTuQianOcr;
+    if (!ocr || !ocr.isAvailable()) {
+      setScanState(false);
+      autoHintEl.hidden = false;
+      autoHintEl.textContent = '未加载 OCR 引擎（请用本地 HTTP 预览），可继续手动框选遮盖。';
+      return;
+    }
+
+    autoHintEl.hidden = true;
+    setScanState(true, '准备识别…');
+
+    var scanCanvas = sourceCanvas;
+    ocr.scan(scanCanvas, {
+      onProgress: function (p) {
+        if (myToken !== scanToken) return;
+        var pct = Math.round((p.progress || 0) * 100);
+        setScanState(true, (p.phaseZh || '识别中') + ' ' + pct + '%');
+      }
+    }).then(function (res) {
+      if (myToken !== scanToken) return;
+      setScanState(false);
+      if (!res || res.stale) return;
+
+      candidates = res.candidates || [];
+      renderCandidates();
+      updateUI();
+      redraw();
+
+      if (candidates.length) {
+        setStatus('自动识别到 ' + candidates.length + ' 处敏感信息，确认后点「一键打码」', 'success');
+      } else {
+        autoHintEl.hidden = false;
+        autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。';
+        setStatus('未自动识别到敏感字段，可手动框选遮盖');
+      }
+    }).catch(function (err) {
+      if (myToken !== scanToken) return;
+      setScanState(false);
+      autoHintEl.hidden = false;
+      autoHintEl.textContent = '自动识别失败，可继续手动框选遮盖。';
+      setStatus('自动识别失败：' + ((err && err.message) || '未知错误'), 'error');
+    });
+  }
+
+  function applyCandidates() {
+    var picked = [];
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].checked) picked.push(candidates[i].rect);
+    }
+    if (!picked.length) return;
+
+    for (var j = 0; j < picked.length; j++) {
+      masks.push({
+        x: picked[j].x,
+        y: picked[j].y,
+        width: picked[j].width,
+        height: picked[j].height
+      });
+    }
+    candidates = [];
+    renderCandidates();
+    autoHintEl.hidden = false;
+    autoHintEl.textContent = '已应用自动遮盖，可继续手动补框或导出 PNG。';
+    updateUI();
+    redraw();
+    setStatus('已加入 ' + picked.length + ' 处遮盖，可继续补框或导出 PNG', 'success');
+  }
+
   // ---------- 导出 ----------
   function exportPng() {
     if (!hasImage || masks.length === 0) {
@@ -392,6 +588,7 @@
     selectBtn.addEventListener('click', openFilePicker);
     changeBtn.addEventListener('click', openFilePicker);
     exportBtn.addEventListener('click', exportPng);
+    applyBtn.addEventListener('click', applyCandidates);
 
     fileInput.addEventListener('change', function () {
       if (fileInput.files && fileInput.files.length > 0) {
@@ -418,6 +615,8 @@
     canvas.addEventListener('pointercancel', onPointerCancel);
     canvas.addEventListener('lostpointercapture', onLostPointerCapture);
 
+    renderCandidates();
+    setScanState(false);
     updateUI();
     redraw();
     setStatus('请选择或拖入一张 PNG / JPEG 图片');

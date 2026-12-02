@@ -30,6 +30,17 @@
         <button type="button" class="btn btn-primary" id="exportBtn" disabled>导出 PNG</button>
       </div>
 
+      <section class="auto-section" aria-label="自动识别">
+        <div class="auto-head">
+          <h2>自动识别</h2>
+          <span class="auto-count" id="candidateCount">—</span>
+        </div>
+        <p class="auto-progress" id="ocrProgress" hidden></p>
+        <ul class="candidate-list" id="candidateList"></ul>
+        <button type="button" class="btn btn-primary" id="applyBtn" disabled>一键打码</button>
+        <p class="auto-hint" id="autoHint">导入图片后自动扫描姓名、手机号、地址、运单号和取件码。</p>
+      </section>
+
       <dl class="info-list">
         <div class="info-row">
           <dt>文件</dt>
@@ -51,6 +62,8 @@
 
   <input type="file" id="fileInput" accept="image/png,image/jpeg" hidden>
 
+  <script src="vendor/tesseract/tesseract.min.js" defer></script>
+  <script src="ocr.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
