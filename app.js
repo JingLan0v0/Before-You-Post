@@ -126,6 +126,47 @@
     }
   }
 
+  // ---------- 遮盖样式：低饱和灰紫色马赛克 ----------
+  // 颜色只取自固定调色板，不从原图采样；用方格坐标决定颜色，保证每次重绘一致
+  var MOSAIC_COLORS = ['#77728C', '#9691A8', '#B5B0C4', '#D0CCD9'];
+  var MOSAIC_CELL = 8;
+
+  function mosaicCellIndex(gx, gy) {
+    var h = Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return (h >>> 0) % MOSAIC_COLORS.length;
+  }
+
+  // 画布预览与 PNG 导出共用：先铺满底色，再按坐标铺小方格，边缘方格裁切到选区内
+  function drawMask(targetCtx, m) {
+    var x0 = m.x;
+    var y0 = m.y;
+    var x1 = m.x + m.width;
+    var y1 = m.y + m.height;
+    if (x1 <= x0 || y1 <= y0) return;
+
+    targetCtx.fillStyle = MOSAIC_COLORS[0];
+    targetCtx.fillRect(x0, y0, x1 - x0, y1 - y0);
+
+    var gx0 = Math.floor(x0 / MOSAIC_CELL);
+    var gy0 = Math.floor(y0 / MOSAIC_CELL);
+    var gx1 = Math.ceil(x1 / MOSAIC_CELL);
+    var gy1 = Math.ceil(y1 / MOSAIC_CELL);
+
+    for (var gy = gy0; gy < gy1; gy++) {
+      var cy = Math.max(y0, gy * MOSAIC_CELL);
+      var cy1 = Math.min(y1, (gy + 1) * MOSAIC_CELL);
+      if (cy1 <= cy) continue;
+      for (var gx = gx0; gx < gx1; gx++) {
+        var cx = Math.max(x0, gx * MOSAIC_CELL);
+        var cx1 = Math.min(x1, (gx + 1) * MOSAIC_CELL);
+        if (cx1 <= cx) continue;
+        targetCtx.fillStyle = MOSAIC_COLORS[mosaicCellIndex(gx, gy)];
+        targetCtx.fillRect(cx, cy, cx1 - cx, cy1 - cy);
+      }
+    }
+  }
+
   // ---------- 重绘显示画布 ----------
   function redraw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -134,11 +175,9 @@
     // 原图
     ctx.drawImage(sourceCanvas, 0, 0);
 
-    // 已确认遮盖：纯黑不透明
-    ctx.fillStyle = '#000000';
+    // 已确认遮盖：低饱和灰紫色马赛克
     for (var i = 0; i < masks.length; i++) {
-      var m = masks[i];
-      ctx.fillRect(m.x, m.y, m.width, m.height);
+      drawMask(ctx, masks[i]);
     }
 
     // 自动识别候选框（仅显示，不写入导出）
@@ -572,12 +611,10 @@
     out.height = sourceCanvas.height;
     var octx = out.getContext('2d');
 
-    // 绘制源图 + 所有已确认遮盖（纯黑不透明）。不包含草稿与选区边框。
+    // 绘制源图 + 所有已确认遮盖（马赛克）。不包含草稿与选区边框。
     octx.drawImage(sourceCanvas, 0, 0);
-    octx.fillStyle = '#000000';
     for (var i = 0; i < masks.length; i++) {
-      var m = masks[i];
-      octx.fillRect(m.x, m.y, m.width, m.height);
+      drawMask(octx, masks[i]);
     }
 
     // 在调用 toBlob 前从当前图片名生成导出文件名，
