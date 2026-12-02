@@ -443,9 +443,11 @@
   // 相邻文字块以这些普通字段开头时，属于其他字段
   var ORDINARY_LABEL_RE = /^(日期|时间|金额|价格|运费|合计|总计|小计|应付|实付|付款|下单时间|下单日期|创建时间|订单时间|发货时间|支付时间|交易时间)/;
 
-  // 日期、时间、金额格式不作为取件码/验证码
-  var DATE_RE = /(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})|(\d{4}年\d{1,2}月\d{1,2}日?)/;
-  var TIME_RE = /\d{1,2}[:：]\d{2}/;
+  // 只判断紧跟标签的首个值本身是否为日期、时间或金额；
+  // 号码后面的「有效期至」「请于……前领取」等说明不影响前面的有效号码
+  var DATE_START_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日?)/;
+  var TIME_START_RE = /^\d{1,2}[:：]\d{2}/;
+  var AMOUNT_START_RE = /^[¥￥$]?\d+[.,]\d{1,2}/;
 
   function hasNarrativeBefore(compact, pos) {
     return NARRATIVE_RE.test(compact.slice(Math.max(0, pos - 8), pos));
@@ -581,8 +583,9 @@
       // 同一行或相邻文字块是日期、金额等普通字段
       if (ORDINARY_LABEL_RE.test(value)) return null;
 
-      // 日期、时间、金额（含小数/货币符号）不作为取件码或验证码
-      if (DATE_RE.test(value) || TIME_RE.test(value) || /[.元¥￥$]/.test(value)) return null;
+      // 仅当紧跟标签的首个值本身是日期、时间或金额时才排除；
+      // 值后面的说明文字（有效期、领取截止时间等）不参与判断
+      if (DATE_START_RE.test(value) || TIME_START_RE.test(value) || AMOUNT_START_RE.test(value)) return null;
     }
 
     if (TOKEN_KEYS[key]) {
