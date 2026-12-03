@@ -243,11 +243,11 @@
     // 自动识别候选框（仅显示，不写入导出）
     drawCandidates();
 
-    // 当前草稿预览：半透明填充 + 边框（仅用于预览，不写入导出）
+    // 当前草稿预览：半透明墨绿填充 + 墨绿描边（仅用于预览，不写入导出）
     if (draft) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillStyle = 'rgba(47, 91, 81, 0.45)';
       ctx.fillRect(draft.x, draft.y, draft.width, draft.height);
-      ctx.strokeStyle = '#b4a7e0';
+      ctx.strokeStyle = '#2F5B51';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(draft.x + 0.5, draft.y + 0.5, draft.width - 1, draft.height - 1);
     }
@@ -265,7 +265,7 @@
 
       ctx.setLineDash(c.checked ? [] : [6 * k, 4 * k]);
       ctx.lineWidth = 2 * k;
-      ctx.strokeStyle = c.checked ? '#c9bdf0' : 'rgba(255, 255, 255, 0.5)';
+      ctx.strokeStyle = c.checked ? '#2F5B51' : 'rgba(47, 91, 81, 0.55)';
       ctx.strokeRect(r.x, r.y, Math.max(1, r.width), Math.max(1, r.height));
       ctx.setLineDash([]);
 
@@ -280,7 +280,7 @@
       var ty = r.y - th - 2 * k;
       if (ty < 0) ty = r.y + 2 * k;
 
-      ctx.fillStyle = c.checked ? 'rgba(124, 107, 181, 0.92)' : 'rgba(64, 64, 72, 0.78)';
+      ctx.fillStyle = c.checked ? 'rgba(47, 91, 81, 0.92)' : 'rgba(47, 91, 81, 0.6)';
       ctx.fillRect(tx, ty, tw, th);
       ctx.fillStyle = '#ffffff';
       ctx.fillText(c.category, tx + 4 * k, ty + th / 2);
