@@ -30,6 +30,7 @@
   var exportHintEl = document.getElementById('exportHint');
   var selectToolBtn = document.getElementById('selectTool');
   var eraseToolBtn = document.getElementById('eraseTool');
+  var imageErrorEl = document.getElementById('imageError');
   var mobileBar = document.getElementById('mobileBar');
   var actionsEl = exportBtn.parentNode;
   var autoSectionEl = applyBtn.parentNode;
@@ -74,6 +75,16 @@
     statusEl.classList.remove('is-success', 'is-error');
     if (type === 'success') statusEl.classList.add('is-success');
     else if (type === 'error') statusEl.classList.add('is-error');
+  }
+
+  function showImageError(msg) {
+    imageErrorEl.textContent = msg;
+    imageErrorEl.hidden = false;
+  }
+
+  function hideImageError() {
+    imageErrorEl.textContent = '';
+    imageErrorEl.hidden = true;
   }
 
   function checkedCount() {
@@ -303,6 +314,9 @@
       return;
     }
 
+    // 每次开始导入先清除上一次的导入错误提示
+    hideImageError();
+
     var url = URL.createObjectURL(file);
     var img = null;
 
@@ -376,8 +390,14 @@
       startAutoScan();
     } catch (err) {
       if (seq !== importSeq) return;
-      // 解码失败：保留已载入的图片和遮盖
-      setStatus('图片解码失败，请更换图片后重试，已保留当前图片', 'error');
+      // 解码失败：在选图区域附近明确提示，并保留已载入的图片和遮盖
+      showImageError('图片无法打开，请重新选择 PNG 或 JPG');
+      setStatus(
+        hasImage
+          ? '图片无法打开，请重新选择。已保留当前图片与遮盖'
+          : '图片无法打开，请重新选择 PNG 或 JPG',
+        'error'
+      );
     } finally {
       // 无论成功失败，及时释放导入用 URL
       if (url) {

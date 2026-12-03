@@ -167,6 +167,31 @@ body {
   color: #a9a9b4;
 }
 
+/* 选图提示按端区分：桌面支持拖入，手机从相册选择 */
+.hint-mobile {
+  display: none;
+}
+
+.hint-desktop {
+  display: inline;
+}
+
+/* 选图区域附近的导入错误提示 */
+.image-error {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border: 1px solid #e6b8ba;
+  border-radius: 8px;
+  background: #fdf0f0;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.image-error[hidden] {
+  display: none;
+}
+
 /* 拖拽提示遮罩 */
 .drag-overlay {
   position: absolute;
@@ -457,6 +482,14 @@ body {
   .info-list { order: 4; }
   .review-note { order: 5; }
   .status { order: 6; }
+
+  .hint-mobile {
+    display: inline;
+  }
+
+  .hint-desktop {
+    display: none;
+  }
 
   /* 单列下每块内容作为独立卡片 */
   .actions,

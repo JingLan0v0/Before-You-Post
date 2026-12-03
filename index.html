@@ -22,10 +22,14 @@
         <canvas id="canvas" class="editor-canvas" tabindex="0" aria-label="图片编辑区，按住拖动可添加遮盖矩形"></canvas>
         <div class="empty-state" id="emptyState">
           <button type="button" class="btn btn-primary" id="selectBtn">选择图片</button>
-          <p class="empty-hint">从相册选择 PNG 或 JPG</p>
+          <p class="empty-hint">
+            <span class="hint-mobile">从相册选择 PNG 或 JPG</span>
+            <span class="hint-desktop">选择或拖入 PNG / JPG</span>
+          </p>
         </div>
         <div class="drag-overlay" id="dragOverlay" hidden>松开以导入图片</div>
       </div>
+      <p class="image-error" id="imageError" role="alert" hidden></p>
     </section>
 
     <aside class="side-pane" aria-label="操作与图片信息">
