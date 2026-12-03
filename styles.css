@@ -422,17 +422,152 @@ body {
   color: var(--danger);
 }
 
-/* 窄屏堆叠 */
+/* 窄屏底部固定操作栏：桌面不显示，窄屏导入后由 app.js 将按钮移入 */
+.mobile-bar {
+  display: none;
+}
+
+/* 手机竖屏：单列布局 */
 @media (max-width: 760px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  .app-header {
+    padding: 16px 14px 8px;
+  }
+
   .app-main {
-    grid-template-columns: 1fr;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 12px 14px 18px;
+    align-items: start;
+  }
+
+  /* 侧栏拆成单列内容，按导入后的阅读顺序排列 */
+  .side-pane {
+    display: contents;
+  }
+
+  .editor-pane { order: 1; }
+  .actions { order: 2; }
+  .auto-section { order: 3; }
+  .info-list { order: 4; }
+  .review-note { order: 5; }
+  .status { order: 6; }
+
+  /* 单列下每块内容作为独立卡片 */
+  .actions,
+  .auto-section,
+  .info-list,
+  .review-note {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 14px;
+  }
+
+  .auto-section {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+  }
+
+  /* 未导入时首屏只保留标题与「选择图片」 */
+  body:not(.has-image) .tool-bar,
+  body:not(.has-image) .actions,
+  body:not(.has-image) .auto-section,
+  body:not(.has-image) .info-list,
+  body:not(.has-image) .review-note,
+  body:not(.has-image) .status {
+    display: none;
+  }
+
+  body:not(.has-image) .canvas-wrap {
+    min-height: 45vh;
   }
 
   .canvas-wrap {
-    min-height: 320px;
+    min-height: 220px;
   }
 
   .editor-canvas {
-    max-height: 60vh;
+    max-width: 100%;
+    max-height: 50vh;
+  }
+
+  .tool-bar {
+    margin-bottom: 12px;
+  }
+
+  .tool-btn {
+    min-height: 44px;
+    padding: 10px 18px;
+    font-size: 14px;
+  }
+
+  .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .candidate-list {
+    max-height: none;
+  }
+
+  .candidate label {
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px;
+  }
+
+  .candidate input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+
+  .cand-text {
+    min-width: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .info-row {
+    gap: 10px;
+  }
+
+  .info-row dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  /* 底部固定操作栏：适配底部安全区 */
+  .mobile-bar:not([hidden]) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    background: rgba(255, 255, 255, 0.98);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.08);
+  }
+
+  .mobile-bar .export-hint {
+    grid-column: 1 / -1;
+  }
+
+  .mobile-bar .btn {
+    width: 100%;
   }
 }

@@ -30,6 +30,13 @@
   var exportHintEl = document.getElementById('exportHint');
   var selectToolBtn = document.getElementById('selectTool');
   var eraseToolBtn = document.getElementById('eraseTool');
+  var mobileBar = document.getElementById('mobileBar');
+  var actionsEl = exportBtn.parentNode;
+  var autoSectionEl = applyBtn.parentNode;
+  var exportBtnHomeNext = exportBtn.nextSibling;
+  var exportHintHomeNext = exportHintEl.nextSibling;
+  var applyBtnHomeNext = applyBtn.nextSibling;
+  var mobileQuery = window.matchMedia('(max-width: 760px)');
 
   // ---------- 状态 ----------
   // 仅保存在内存中的源画布，存放解码后的原图
@@ -104,6 +111,33 @@
     return { ok: true, reason: '' };
   }
 
+  // ---------- 响应式布局 ----------
+  // 窄屏且已导入时，把现有的导出/一键打码按钮与导出提示移入底部固定栏；
+  // 桌面或未导入时恢复原位置。按钮本身与事件、状态逻辑保持不变。
+  function syncLayout() {
+    var mobile = mobileQuery.matches;
+    document.body.classList.toggle('has-image', hasImage);
+
+    if (mobile && hasImage) {
+      if (exportHintEl.parentNode !== mobileBar) {
+        mobileBar.appendChild(exportHintEl);
+        mobileBar.appendChild(exportBtn);
+        mobileBar.appendChild(applyBtn);
+      }
+      mobileBar.hidden = false;
+      // 精确预留底栏高度（含提示行与安全区），保证最后一项能滚到操作栏上方
+      document.body.style.paddingBottom = mobileBar.offsetHeight + 'px';
+    } else {
+      if (exportHintEl.parentNode === mobileBar) {
+        actionsEl.insertBefore(exportHintEl, exportHintHomeNext);
+        actionsEl.insertBefore(exportBtn, exportBtnHomeNext);
+        autoSectionEl.insertBefore(applyBtn, applyBtnHomeNext);
+      }
+      mobileBar.hidden = true;
+      document.body.style.paddingBottom = '';
+    }
+  }
+
   // ---------- UI 同步 ----------
   function updateUI() {
     emptyState.hidden = hasImage;
@@ -137,6 +171,8 @@
       exportHintEl.hidden = false;
       exportHintEl.textContent = gate.reason;
     }
+
+    syncLayout();
   }
 
   // ---------- 遮盖样式：完全不透明的纯黑 ----------
@@ -771,6 +807,14 @@
     eraseToolBtn.addEventListener('click', function () {
       setTool('erase');
     });
+
+    // 断点切换或旋屏时同步单列布局与底部操作栏
+    if (mobileQuery.addEventListener) {
+      mobileQuery.addEventListener('change', syncLayout);
+    } else if (mobileQuery.addListener) {
+      mobileQuery.addListener(syncLayout);
+    }
+    window.addEventListener('resize', syncLayout);
 
     fileInput.addEventListener('change', function () {
       if (fileInput.files && fileInput.files.length > 0) {
