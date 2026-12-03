@@ -340,10 +340,15 @@
 
       // 尺寸检查提前到更换确认与画布分配之前：
       // 超限则提示并返回，保留当前图片和已添加的遮盖
-      if (w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) {
+      var tooWide = w > MAX_SIDE || h > MAX_SIDE;
+      var tooManyPixels = w * h > MAX_PIXELS;
+      if (tooWide || tooManyPixels) {
+        var reasons = [];
+        if (tooWide) reasons.push('单边不能超过 ' + MAX_SIDE + ' 像素');
+        if (tooManyPixels) reasons.push('总像素不能超过 ' + (MAX_PIXELS / 10000) + ' 万');
         failImport(
-          '图片尺寸过大（' + w + ' × ' + h + '，单边不能超过 ' + MAX_SIDE +
-          ' 像素），请重新选择 PNG 或 JPG'
+          '图片尺寸过大（' + w + ' × ' + h + '，' + reasons.join('；') +
+          '），请重新选择 PNG 或 JPG'
         );
         return;
       }
