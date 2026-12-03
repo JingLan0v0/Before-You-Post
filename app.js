@@ -87,6 +87,12 @@
     imageErrorEl.hidden = true;
   }
 
+  // 导入失败统一入口：选图区域附近与状态栏同时显示具体原因
+  function failImport(message) {
+    showImageError(message);
+    setStatus(message, 'error');
+  }
+
   function checkedCount() {
     var n = 0;
     for (var i = 0; i < candidates.length; i++) {
@@ -310,7 +316,7 @@
 
     // 类型校验
     if (!ACCEPT_RE.test(file.type)) {
-      setStatus('仅支持 PNG 或 JPEG 图片，已保留当前图片', 'error');
+      failImport('不支持的图片格式，请重新选择 PNG 或 JPG');
       return;
     }
 
@@ -335,9 +341,9 @@
       // 尺寸检查提前到更换确认与画布分配之前：
       // 超限则提示并返回，保留当前图片和已添加的遮盖
       if (w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) {
-        setStatus(
-          '图片尺寸过大（单边超过 ' + MAX_SIDE + ' 像素或总像素超过 2400 万），已保留当前图片与遮盖',
-          'error'
+        failImport(
+          '图片尺寸过大（' + w + ' × ' + h + '，单边不能超过 ' + MAX_SIDE +
+          ' 像素），请重新选择 PNG 或 JPG'
         );
         return;
       }
@@ -391,13 +397,7 @@
     } catch (err) {
       if (seq !== importSeq) return;
       // 解码失败：在选图区域附近明确提示，并保留已载入的图片和遮盖
-      showImageError('图片无法打开，请重新选择 PNG 或 JPG');
-      setStatus(
-        hasImage
-          ? '图片无法打开，请重新选择。已保留当前图片与遮盖'
-          : '图片无法打开，请重新选择 PNG 或 JPG',
-        'error'
-      );
+      failImport('图片无法打开，请重新选择 PNG 或 JPG');
     } finally {
       // 无论成功失败，及时释放导入用 URL
       if (url) {
