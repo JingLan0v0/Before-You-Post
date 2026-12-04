@@ -239,7 +239,10 @@
     { key: 'bankcard', re: /银行卡号|借记卡号|信用卡号/ },
     { key: 'code', re: /短信验证码|验证码/ },
     { key: 'phone', re: /收件电话|联系电话|手机号码|手机号|电话号码|手机|电话/ },
-    { key: 'name', re: /收件人|收货人|联系人|收件姓名|姓名/ }
+    { key: 'name', re: /收件人|收货人|联系人|收件姓名|姓名/ },
+    { key: 'nickname', re: /群昵称|昵称|群名|微名/ },
+    { key: 'payaccount', re: /付款账号|付款帳號/ },
+    { key: 'recvaccount', re: /收款账号|收款帳號|收蒜账号|收蒜帳號/ }
   ];
 
   var KEY_LABEL = {
@@ -251,12 +254,16 @@
     pickup: '取件码',
     idcard: '身份证号',
     bankcard: '银行卡号',
-    code: '验证码'
+    code: '验证码',
+    nickname: '昵称',
+    payaccount: '付款账号',
+    recvaccount: '收款账号'
   };
 
   var KEY_ORDER = {
     name: 0, phone: 1, idcard: 2, bankcard: 3, address: 4,
-    tracking: 5, order: 6, pickup: 7, code: 8
+    tracking: 5, order: 6, pickup: 7, code: 8,
+    nickname: 9, payaccount: 10, recvaccount: 11
   };
 
   function findLabels(compact) {
@@ -437,8 +444,8 @@
   // 叙述句（如「请勿泄露取件码给其他人」）不作为字段
   var NARRATIVE_RE = /请勿|切勿|不要|勿|泄露|泄漏|告知|转发|分享|告诉|妥善保管|保管|注意|出示|输入|查看/;
 
-  // 取件码/验证码的值以这些状态词开头时，视为没有可用值
-  var STATUS_WORD_RE = /^(暂未生成|待生成|尚未生成|已失效|未生成|已过期|已使用|暂无)/;
+  // 取件码/验证码/付款账号/收款账号的值以这些状态词开头时，视为没有可用值
+  var STATUS_WORD_RE = /^(暂未生成|待生成|尚未生成|已失效|未生成|已过期|已使用|暂无|未填写|待提供|未绑定|未开通|未设置|无)/;
 
   // 相邻文字块以这些普通字段开头时，属于其他字段
   var ORDINARY_LABEL_RE = /^(日期|时间|金额|价格|运费|合计|总计|小计|应付|实付|付款|下单时间|下单日期|创建时间|订单时间|发货时间|支付时间|交易时间)/;
@@ -562,13 +569,34 @@
       return null;
     }
 
+    if (key === 'payaccount' || key === 'recvaccount') {
+      // 付款/收款账号：可含字母、数字、空格、连字符；去分隔符后长度 8~25 且含数字
+      // 覆盖 6222 8888 1234 5678 这类分组银行卡号，以及 ACC-9912-4478 这类带连字符账号
+      spans = scanCharSpans(seg, /[0-9A-Za-z \-]/);
+      for (i = 0; i < spans.length; i++) {
+        s = spans[i];
+        var acc = s.text.replace(/[\s-]+/g, '');
+        if (acc.length >= 8 && acc.length <= 25 && /\d/.test(acc)) {
+          return { start: offset + s.start, end: offset + s.end, text: s.text };
+        }
+      }
+      return null;
+    }
+
     return null;
   }
 
   var TOKEN_KEYS = {
     phone: true, idcard: true, bankcard: true,
-    code: true, pickup: true, tracking: true, order: true
+    code: true, pickup: true, tracking: true, order: true,
+    payaccount: true, recvaccount: true
   };
+
+  // 昵称/群昵称值区段的截断触发条件：
+  // 只在独立完整的时间/金额/日期格式处截断（避免「今天也要喝茶」里的「今天」被误切）。
+  // 「昨天/今天/刚刚/星期X/礼拜X」只有后跟 HH:MM 时间戳时才视为时间前缀。
+  var NICKNAME_TIME_PREFIX_RE = /(?:昨天|今天|刚刚|星期[一二三四五六日天]?|礼拜[一二三四五六日天]?)(?=\d{1,2}[:：])/;
+  var NICKNAME_STOP_RE = /\d{1,2}[:：]\d{2}(?:[:：]\d{2})?|[¥￥$]|\d{4}[-/.年]/;
 
   // 把标签后的值区段精炼为最终候选（号码类取具体号码，姓名/地址取整段）
   function refineValue(key, line, start, end) {
@@ -586,6 +614,50 @@
       // 仅当紧跟标签的首个值本身是日期、时间或金额时才排除；
       // 值后面的说明文字（有效期、领取截止时间等）不参与判断
       if (DATE_START_RE.test(value) || TIME_START_RE.test(value) || AMOUNT_START_RE.test(value)) return null;
+    }
+
+    if (key === 'payaccount' || key === 'recvaccount') {
+      // 去掉紧跟标签的冒号/空格
+      var pTrim = 0;
+      while (pTrim < segment.length && /^[\s:：]+$/.test(segment.charAt(pTrim))) pTrim++;
+      var pValue = segment.slice(pTrim);
+
+      // 状态词开头：无可用值（暂无 / 未填写 / 待提供 / 未绑定 等）
+      if (STATUS_WORD_RE.test(pValue)) return null;
+
+      // 紧跟的是普通字段（付款时间、金额、日期 等）：没有账号值
+      if (ORDINARY_LABEL_RE.test(pValue)) return null;
+      if (DATE_START_RE.test(pValue) || TIME_START_RE.test(pValue) || AMOUNT_START_RE.test(pValue)) return null;
+
+      // 值区段内部出现下一个普通字段标签时，在它之前截断，
+      // 防止 findFieldToken 越过「付款时间」去抓后面的日期数字
+      var pOrd = pValue.search(/(?:付款时间|收款时间|付款日期|收款日期|付款金额|收款金额|金额|¥|￥|日期|时间)/);
+      if (pOrd >= 0) {
+        segment = segment.slice(0, pTrim + pOrd);
+        end = start + segment.length;
+      }
+    }
+
+    if (key === 'nickname') {
+      // 去掉紧跟标签的冒号/空格
+      var trimL = 0;
+      while (trimL < segment.length && /^[\s:：]+$/.test(segment.charAt(trimL))) trimL++;
+      segment = segment.slice(trimL);
+      start += trimL;
+
+      // 先处理独立的时间前缀（「昨天 20:15」里的「昨天」后面紧跟 HH:MM）：
+      // 把它们视为时间的一部分，在它们之前截断。
+      var prefStop = -1;
+      var prefRe = new RegExp(NICKNAME_TIME_PREFIX_RE.source + '|' + NICKNAME_STOP_RE.source, 'g');
+      var pm;
+      while ((pm = prefRe.exec(segment))) {
+        prefStop = pm.index;
+        break; // 取第一个匹配
+      }
+      if (prefStop >= 0) {
+        segment = segment.slice(0, prefStop);
+        end = start + segment.length;
+      }
     }
 
     if (TOKEN_KEYS[key]) {
@@ -607,6 +679,7 @@
     if (!t) return false;
     if (key === 'name') return t.length <= 24 && !/信息|详情|资料/.test(t);
     if (key === 'address') return t.length >= 4;
+    if (key === 'nickname') return t.length >= 2 && t.length <= 24 && !/信息|详情|资料|金额|订单|账号|收款|付款/.test(t);
     return true;
   }
 
