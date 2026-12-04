@@ -23,8 +23,8 @@
         <div class="empty-state" id="emptyState">
           <button type="button" class="btn btn-primary" id="selectBtn">选择图片</button>
           <p class="empty-hint">
-            <span class="hint-mobile">从相册选择 PNG 或 JPG</span>
-            <span class="hint-desktop">选择或拖入 PNG / JPG</span>
+            <span class="hint-mobile">从相册选择 PNG / JPG / WebP / BMP / AVIF</span>
+            <span class="hint-desktop">选择或拖入 PNG / JPG / WebP / BMP / AVIF</span>
           </p>
         </div>
         <div class="drag-overlay" id="dragOverlay" hidden>松开以导入图片</div>
@@ -47,7 +47,7 @@
         <p class="auto-progress" id="ocrProgress" hidden></p>
         <ul class="candidate-list" id="candidateList"></ul>
         <button type="button" class="btn btn-primary" id="applyBtn" disabled>一键打码</button>
-        <p class="auto-hint" id="autoHint">导入图片后自动扫描姓名、手机号、地址、运单号和取件码。</p>
+        <p class="auto-hint" id="autoHint">导入图片后自动扫描姓名、手机号、地址、运单号和取件码。支持 PNG / JPG / WebP / BMP / AVIF。</p>
       </section>
 
       <dl class="info-list">
@@ -74,7 +74,7 @@
   <!-- 窄屏底部固定操作栏：桌面隐藏，窄屏导入后由 app.js 把现有按钮移入 -->
   <div class="mobile-bar" id="mobileBar" hidden></div>
 
-  <input type="file" id="fileInput" accept="image/png,image/jpeg" hidden>
+  <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.bmp,.avif" hidden>
 
   <script src="vendor/tesseract/tesseract.min.js" defer></script>
   <script src="ocr.js" defer></script>

@@ -6,7 +6,30 @@
   // ---------- 常量 ----------
   var MAX_SIDE = 8192; // 单边最大像素
   var MAX_PIXELS = 24000000; // 总像素上限（2400 万）
-  var ACCEPT_RE = /^image\/(png|jpe?g)$/i;
+
+  // 本轮支持的图片格式：PNG / JPEG / WebP / BMP / AVIF
+  // 浏览器可能在 File.type 上给出扩展名映射的 MIME，然后在真正解码时 fallback 到实际文件头对应的解码器。
+  // 因此：MIME 白名单通过后，仍需用 magic bytes 文件头二次校验——防止真实 GIF 改名为 .png 被 Chromium 接受。
+  var SUPPORTED_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'];
+  var SUPPORTED_MIMES = {
+    'image/png': 1,
+    'image/jpeg': 1,
+    'image/webp': 1,
+    'image/bmp': 1,
+    'image/avif': 1
+  };
+  // MIME → magic 校验 ext 的映射（用于分支 A，浏览器给了 MIME 时也需要 magic 校验）
+  var MIME_TO_MAGIC = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/bmp': 'bmp',
+    'image/avif': 'avif'
+  };
+  // 明确不支持但常见的格式，用于给出原因性提示
+  var KNOWN_UNSUPPORTED_EXTS = ['heic', 'heif', 'tiff', 'gif'];
+
+  var ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.bmp,.avif';
 
   // ---------- DOM ----------
   var canvas = document.getElementById('canvas');
@@ -307,6 +330,177 @@
     fileInput.click();
   }
 
+  // 从文件名提取小写扩展名（不含点）
+  function extOf(name) {
+    if (!name) return '';
+    var dot = name.lastIndexOf('.');
+    if (dot < 0) return '';
+    return name.slice(dot + 1).toLowerCase();
+  }
+
+  // 文件头 magic bytes 校验：按 ext 读文件头确认格式。
+  // 返回 Promise<{ ok: bool; unreadable?: bool; reason?: string }>。
+  // - unreadable=true 表示文件头本身无法读取（slice/arrayBuffer 抛错），
+  //   调用方应走"无法读取图片文件"提示
+  // - reason 在 ok=false 时给出具体原因，帮助定位
+  // AVIF 分支特殊：先读 offset 0~7 拿到 ftyp box 声明长度，再读完整 box 扫 brands。
+  async function checkMagicBytes(file, ext) {
+    // 先读能覆盖基本 magic 的最小头（ftyp offset 0~31 足够拿 box size + 多个 brand）
+    var PRE = 32;
+    var head;
+    try {
+      head = await file.slice(0, PRE).arrayBuffer();
+    } catch (e) {
+      return { ok: false, unreadable: true };
+    }
+    var b = new Uint8Array(head);
+
+    switch (ext) {
+      case 'png':
+        return { ok:
+          b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47
+          && b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A };
+      case 'jpg':
+      case 'jpeg':
+        return { ok: b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF };
+      case 'webp':
+        return { ok:
+          b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
+          && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50 };
+      case 'bmp':
+        return { ok: b[0] === 0x42 && b[1] === 0x4D };
+      case 'avif':
+        return await checkAvifMagic(file, b);
+      default:
+        return { ok: true };
+    }
+  }
+
+  // AVIF magic 校验（ISOBMFF ftyp box）—— 完整 box 边界驱动的精确扫描。
+  // 结构：
+  //   offset 0~3  = box size (uint32 big-endian)
+  //   offset 4~7  = box type ('ftyp' = 0x66747970)
+  //   offset 8~11 = major brand (4CC)
+  //   offset 12~15 = minor version
+  //   offset 16..box_size = compatible brands（每 4 字节一个）
+  //   box size == 1 → offset 8~15 是 8 字节 extended size
+  // 规则：major brand 或任一 compatible brand 为 'avif' → 通过。
+  // 边界校验：box size 必须 ≥ 16、≤ file.size、且 box type 必须是 'ftyp'。
+  async function checkAvifMagic(file, head) {
+    if (head.length < 8) {
+      return { ok: false, reason: '文件头太短，无法识别 ISOBMFF box' };
+    }
+    if (head[4] !== 0x66 || head[5] !== 0x74 || head[6] !== 0x79 || head[7] !== 0x70) {
+      return { ok: false, reason: '不是 ISOBMFF (ftyp)' };
+    }
+
+    // 读 box size
+    var boxSize = (head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
+    if (boxSize === 0) {
+      return { ok: false, reason: 'ftyp box size 非法 (boxSize=0)' };
+    }
+    if (boxSize === 1) {
+      // extended size：offset 8~15 是真实 size（uint64 big-endian）
+      if (head.length < 16) {
+        return { ok: false, reason: 'extended ftyp size 需要 16 字节文件头' };
+      }
+      boxSize = 0;
+      for (var k = 8; k < 16; k++) boxSize = boxSize * 256 + head[k];
+    }
+    if (boxSize < 16) {
+      return { ok: false, reason: 'ftyp box size 过小 (' + boxSize + ')' };
+    }
+
+    // box size 不能超出文件实际长度
+    try {
+      var fileSize = file.size || 0;
+      if (fileSize > 0 && boxSize > fileSize) {
+        return { ok: false, reason: 'ftyp box size=' + boxSize + ' 超出文件长度 ' + fileSize };
+      }
+    } catch (e) {
+      // file.size 不可用时不拦截
+    }
+
+    // 如果 boxSize > 已读的 32 字节，补读
+    var data = head;
+    if (boxSize > data.length) {
+      var need = boxSize - data.length;
+      try {
+        var restBuf = await file.slice(data.length, boxSize).arrayBuffer();
+        var merged = new Uint8Array(boxSize);
+        merged.set(data);
+        merged.set(new Uint8Array(restBuf), data.length);
+        data = merged;
+      } catch (e) {
+        return { ok: false, unreadable: true };
+      }
+    }
+
+    // major brand（offset 8~11）
+    var major = String.fromCharCode(data[8], data[9], data[10], data[11]).toLowerCase();
+    if (major === 'avif') return { ok: true };
+
+    // 扫 compatible brands：offset 16 起，每 4 字节一个，直到 boxSize
+    var brands = [major];
+    for (var p = 16; p + 4 <= boxSize; p += 4) {
+      var cb = String.fromCharCode(data[p], data[p+1], data[p+2], data[p+3]).toLowerCase();
+      if (cb === 'avif') return { ok: true };
+      if (cb === '\x00\x00\x00\x00') break;
+      brands.push(cb);
+    }
+    return { ok: false, reason: 'ISOBMFF ftyp 不含 avif brand (brands=' + brands.join(',') + ')' };
+  }
+
+  // 判断文件格式是否属于本轮支持集合
+  // 返回 { ok: bool; reason?: string; via?: 'mime' | 'ext'; ext?: string }
+  // 分支规则：
+  //   A. 浏览器给了有效非 generic MIME → 严格按 SUPPORTED_MIMES 查，HEIC / HEIF 也走同一条提示
+  //   B. MIME 为空或 application/octet-stream → 按扩展名回退
+  //   C. 无 MIME 也无扩展名 → 拒绝
+  function checkFileFormat(file) {
+    var mime = (file.type || '').toLowerCase();
+    var ext = extOf(file.name);
+
+    // 分支 A：浏览器已返回有效 MIME
+    if (mime && mime !== 'application/octet-stream') {
+      if (SUPPORTED_MIMES[mime]) {
+        return { ok: true, via: 'mime', ext: MIME_TO_MAGIC[mime] };
+      }
+      // 明确不支持但常见的 MIME：HEIC / HEIF 统一走同一条提示
+      if (mime === 'image/heic' || mime === 'image/heif' || mime === 'image/heic-sequence' || mime === 'image/heif-sequence') {
+        return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
+      }
+      return { ok: false, reason:
+        '当前浏览器不支持这种图片格式（' + mime + '），请改用 PNG / JPG / WebP / BMP / AVIF' };
+    }
+
+    // 分支 B：MIME 不可靠（空 或 generic），回退扩展名
+    if (ext) {
+      // HEIC / HEIF 无论从哪里识别到，都统一同一条提示
+      if (ext === 'heic' || ext === 'heif') {
+        return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
+      }
+      // 其他已知但不支持的扩展名
+      if (KNOWN_UNSUPPORTED_EXTS.indexOf(ext) >= 0) {
+        return { ok: false, reason:
+          '当前版本暂不支持 .' + ext.toUpperCase() + ' 格式，请改用 PNG / JPG / WebP / BMP / AVIF' };
+      }
+      // 扩展名在支持列表里 → 通过，后续再做 magic bytes 校验
+      if (SUPPORTED_EXTS.indexOf(ext) >= 0) {
+        return { ok: true, via: 'ext', ext: ext };
+      }
+      // 扩展名完全未知
+      return { ok: false, reason:
+        '不支持的图片格式（.' + ext + '），请选择 PNG / JPG / WebP / BMP / AVIF' };
+    }
+
+    // 分支 C：无扩展名也无 MIME
+    return { ok: false, reason:
+      '无法识别的图片格式，请选择带扩展名的 PNG / JPG / WebP / BMP / AVIF 文件' };
+  }
+
+  var ACCEPT_LABEL = 'PNG / JPG / WebP / BMP / AVIF';
+
   async function importFile(file) {
     if (!file) return;
 
@@ -314,9 +508,34 @@
     // 以防上一次还在解码的图片随后覆盖当前状态
     var seq = ++importSeq;
 
-    // 类型校验
-    if (!ACCEPT_RE.test(file.type)) {
-      failImport('不支持的图片格式，请重新选择 PNG 或 JPG');
+    // 类型校验：MIME 严格查表 + 扩展名回退。Chromium 会忽略 File.type
+    // 按实际文件头选解码器，所以即使 MIME 白名单通过，仍需 magic bytes 二次校验。
+    var fmt = checkFileFormat(file);
+    if (!fmt.ok) {
+      // checkFileFormat 本身是同步的，且序号刚递增，不会过期
+      failImport(fmt.reason);
+      return;
+    }
+
+    // 所有通过 checkFileFormat 的路径都做 magic bytes 文件头校验
+    // （分支 A via='mime' 和分支 B via='ext' 同等待遇）
+    var magic = await checkMagicBytes(file, fmt.ext);
+
+    // ★ 顺序保护：异步操作返回后先检查序号，过期请求直接丢弃，
+    // 不显示错误、不清除错误、不开始解码。保留当前编辑状态。
+    if (seq !== importSeq) return;
+
+    if (!magic.ok) {
+      if (magic.unreadable) {
+        // 文件头根本读不到：保留当前图片和遮盖，不显示过期错误
+        failImport('无法读取图片文件，请确认文件未损坏或权限正确');
+      } else {
+        failImport(
+          '文件头与声明的图片格式不匹配' +
+          '，请确认文件内容与扩展名一致或改用 PNG / JPG / WebP / BMP / AVIF' +
+          (magic.reason ? '（' + magic.reason + '）' : '')
+        );
+      }
       return;
     }
 
@@ -348,7 +567,7 @@
         if (tooManyPixels) reasons.push('总像素不能超过 ' + (MAX_PIXELS / 10000) + ' 万');
         failImport(
           '图片尺寸过大（' + w + ' × ' + h + '，' + reasons.join('；') +
-          '），请重新选择 PNG 或 JPG'
+          '），请重新选择 ' + ACCEPT_LABEL
         );
         return;
       }
@@ -401,8 +620,14 @@
       startAutoScan();
     } catch (err) {
       if (seq !== importSeq) return;
-      // 解码失败：在选图区域附近明确提示，并保留已载入的图片和遮盖
-      failImport('图片无法打开，请重新选择 PNG 或 JPG');
+      // 解码失败：文件本身坏了，或浏览器不支持这种编码变体（例如某些 AVIF 特性）
+      // 失败时保留当前图片和已添加的遮盖
+      var ext = extOf(file.name);
+      var more = '';
+      if (ext === 'webp' || ext === 'avif' || ext === 'bmp') {
+        more = '，当前浏览器可能不支持这种 ' + ext.toUpperCase() + ' 编码变体';
+      }
+      failImport('图片无法打开（' + file.name + more + '），请改用 ' + ACCEPT_LABEL);
     } finally {
       // 无论成功失败，及时释放导入用 URL
       if (url) {
@@ -822,6 +1047,9 @@
 
   // ---------- 事件绑定 ----------
   function init() {
+    // 运行时同步选择器可接受的格式（与 SUPPORTED_EXTS / SUPPORTED_MIMES 保持一致）
+    fileInput.accept = ACCEPT_ATTR;
+
     selectBtn.addEventListener('click', openFilePicker);
     changeBtn.addEventListener('click', openFilePicker);
     exportBtn.addEventListener('click', exportPng);
