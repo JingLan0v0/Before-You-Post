@@ -20,6 +20,9 @@
   var TESSERACT_VERSION = '7.0.0';
   var LANGS = 'chi_sim+eng';
 
+  // QR 扫描引擎
+  var ZXING_VERSION = '3.1.8';
+
   // ---------- 同源资源路径 ----------
   function vendorUrl(rel) {
     if (typeof document !== 'undefined' && document.baseURI) {
@@ -31,6 +34,8 @@
   var workerPath = vendorUrl('vendor/tesseract/worker.min.js');
   var corePath = vendorUrl('vendor/tesseract-core/');
   var langPath = vendorUrl('vendor/tessdata/');
+  // zxing-wasm reader IIFE 和 WASM 都放在 vendor/zxing/
+  var zxingDir = vendorUrl('vendor/zxing/');
 
   // ---------- worker 生命周期 ----------
   var worker = null;
@@ -39,6 +44,11 @@
   var scanSeq = 0;
   var busy = false;
   var progressHandler = null;
+
+  // QR 引擎状态：Promise.allSettled 里如果 zxing 不可用，返回 qrOk:false
+  var qrReady = null; // Promise<void> —— prepareZXingModule 完成后 resolve
+  var qrSeq = 0;      // 令牌，换图时递增让旧 QR 结果失效
+  var qrInitErr = null; // 首次准备时的错误，缓存避免重复失败
 
   var STATUS_ZH = {
     'loading tesseract core': '加载 OCR 引擎',
@@ -118,35 +128,108 @@
   function scan(canvas, opts) {
     opts = opts || {};
     var mySeq = ++scanSeq;
+    var myQrSeq = ++qrSeq;
     progressHandler = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     busy = true;
 
-    return ensureWorker().then(function (w) {
-      if (mySeq !== scanSeq) return { stale: true };
+    var tesseractOk = false;
+    var qrOk = false;
+    var qrCount = 0;
+    var textErr = null;
+    var qrErr = null;
+
+    // --- Tesseract 支路 ---
+    var tesseractP = ensureWorker().then(function (w) {
+      if (mySeq !== scanSeq) return null;
       return w.recognize(canvas, {}, { text: true, blocks: true });
     }).then(function (res) {
+      if (mySeq !== scanSeq) return null;
+      tesseractOk = true;
+      return res;
+    }).catch(function (err) {
+      textErr = err instanceof Error ? err : new Error(String(err));
+      return null;
+    });
+
+    // --- zxing QR 支路（尽可能并行） ---
+    var qrP;
+    if (isQRAvailable()) {
+      qrP = ensureQR().then(function () {
+        if (mySeq !== scanSeq || myQrSeq !== qrSeq) return [];
+        return runQRNow(canvas, myQrSeq, 'qr');
+      }).then(function (list) {
+        if (mySeq !== scanSeq) return [];
+        qrOk = true;
+        return Array.isArray(list) ? list : [];
+      }).catch(function (err) {
+        qrErr = err instanceof Error ? err : new Error(String(err));
+        return [];
+      });
+    } else {
+      qrP = Promise.resolve([]);
+      qrErr = new Error('ZXingWASM 未加载');
+    }
+
+    return Promise.allSettled([tesseractP, qrP]).then(function (settled) {
+      // 过期结果不能碰 busy —— 否则 A 的完成回调会把 B 正在扫描的 busy 清掉
       if (mySeq !== scanSeq) return { stale: true };
-      var data = (res && res.data) || {};
-      var lines = buildLines(data.blocks);
-      var candidates = extractCandidates(lines, canvas.width, canvas.height);
       busy = false;
+
+      // allSettled 返回 [{status:'fulfilled'|'rejected', value?, reason?}, ...]
+      var tessRes = settled && settled[0] && settled[0].status === 'fulfilled' ? settled[0].value : null;
+      var qrList = settled && settled[1] && settled[1].status === 'fulfilled' ? settled[1].value : [];
+
+      var data = tessRes && tessRes.data ? tessRes.data : {};
+      var lines = tesseractOk ? buildLines(data.blocks) : [];
+      var ocrCandidates = tesseractOk ? extractCandidates(lines, canvas.width, canvas.height) : [];
+
+      qrList = Array.isArray(qrList) ? qrList : [];
+      qrCount = qrList.length;
+      // qrOk 反映真正的 QR 扫描是否跑通（不是 count > 0）
+      if (!qrOk && !qrErr) qrOk = true; // 意外没标记的情况
+
+      // OCR 候选分配稳定 id：c0, c1, ...
+      for (var i = 0; i < ocrCandidates.length; i++) {
+        if (ocrCandidates[i].id == null) {
+          ocrCandidates[i].id = 'c' + i;
+        }
+      }
+
+      // 合并两路：先文字后二维码
+      var allCandidates = ocrCandidates.concat(qrList);
+
       return {
         stale: false,
-        text: data.text || '',
+        text: tesseractOk ? (data.text || '') : '',
         lines: lines,
-        candidates: candidates,
-        version: TESSERACT_VERSION
+        candidates: allCandidates,
+        version: TESSERACT_VERSION,
+        textOk: tesseractOk,
+        textErr: textErr ? String(textErr.message || textErr) : null,
+        qrOk: qrOk,
+        qrCount: qrCount,
+        qrErr: qrErr ? String(qrErr.message || qrErr) : null,
+        qrVersion: ZXING_VERSION
       };
     }).catch(function (err) {
+      // 过期结果同样不能碰 busy
       if (mySeq !== scanSeq) return { stale: true };
       busy = false;
-      throw err;
+      // 两路整体 Promise.allSettled 理论上不会 reject，这里兜底
+      textErr = err instanceof Error ? err : new Error(String(err));
+      return {
+        stale: false, text: '', lines: [], candidates: [],
+        version: TESSERACT_VERSION,
+        textOk: false, textErr: textErr.message,
+        qrOk: false, qrCount: 0, qrErr: null, qrVersion: ZXING_VERSION
+      };
     });
   }
 
   // 取消当前识别：换图时调用，确保旧结果不会落到新图上
   function cancel() {
     scanSeq++;
+    qrSeq++;
     progressHandler = null;
     if (busy) {
       busy = false;
@@ -157,6 +240,149 @@
         worker = null;
       }
     }
+  }
+
+  // ---------- QR 扫描（zxing-wasm / reader 3.1.8） ----------
+  // 来源：https://github.com/Sec-ant/zxing-wasm v3.1.8 · Apache-2.0
+  // 脚本已放在 vendor/zxing/zxing-wasm-reader.js，WASM 在 vendor/zxing/zxing_reader.wasm
+  function isQRAvailable() {
+    return !!(root && root.ZXingWASM && typeof root.ZXingWASM.prepareZXingModule === 'function');
+  }
+
+  // 首次加载时准备 zxing 模块：显式覆盖 locateFile，强制从同源 vendor/zxing/ 取 WASM，
+  // 避免默认的 jsDelivr CDN 请求。
+  // 注意：IIFE 版 prepareZXingModule 可能同步返回 undefined（模块在后续 readBarcodes 调用时才真正加载 WASM），
+  // 所以这里统一包成 Promise 并做兜底判断。
+  function ensureQR() {
+    if (qrReady) return qrReady;
+    if (!isQRAvailable()) {
+      qrReady = Promise.reject(new Error('ZXingWASM 未加载'));
+      return qrReady;
+    }
+    if (qrInitErr) {
+      qrReady = Promise.reject(qrInitErr);
+      return qrReady;
+    }
+    try {
+      var ret = root.ZXingWASM.prepareZXingModule({
+        overrides: {
+          locateFile: function (path, prefix) {
+            if (typeof path === 'string' && path.endsWith('.wasm')) {
+              return zxingDir + path;
+            }
+            return (prefix || '') + path;
+          }
+        }
+      });
+      // prepareZXingModule 可能返回 Promise 或 undefined（同步）
+      if (ret && typeof ret.then === 'function') {
+        qrReady = ret.then(function () { return null; }).catch(function (err) {
+          qrInitErr = err instanceof Error ? err : new Error(String(err));
+          throw err;
+        });
+      } else {
+        // 同步版：模块将在首次 readBarcodes 时加载 WASM
+        qrReady = Promise.resolve(null);
+      }
+    } catch (e) {
+      qrInitErr = e instanceof Error ? e : new Error(String(e));
+      qrReady = Promise.reject(qrInitErr);
+    }
+    return qrReady;
+  }
+
+  // 从 ReadResult.position 的四角点计算包围矩形（含少量边距，限制在画布内）
+  // zxing 对 QRCode 返回四个角点：topLeft, topRight, bottomRight, bottomLeft
+  function cornersToRect(position, w, h) {
+    if (!position) return null;
+    var pts = [position.topLeft, position.topRight, position.bottomRight, position.bottomLeft];
+    var xs = [], ys = [];
+    for (var i = 0; i < pts.length; i++) {
+      if (!pts[i]) continue;
+      var px = Number(pts[i].x);
+      var py = Number(pts[i].y);
+      if (!isFinite(px) || !isFinite(py)) continue;
+      xs.push(px);
+      ys.push(py);
+    }
+    if (!xs.length) return null;
+    var x0 = Math.min.apply(null, xs);
+    var x1 = Math.max.apply(null, xs);
+    var y0 = Math.min.apply(null, ys);
+    var y1 = Math.max.apply(null, ys);
+    // 略加边距：短边的 15%，至少 2 像素，最多 20 像素
+    var shortEdge = Math.max(1, Math.min(x1 - x0, y1 - y0));
+    var pad = Math.min(20, Math.max(2, Math.round(shortEdge * 0.15)));
+    x0 = Math.max(0, Math.floor(x0 - pad));
+    y0 = Math.max(0, Math.floor(y0 - pad));
+    x1 = Math.min(w, Math.ceil(x1 + pad));
+    y1 = Math.min(h, Math.ceil(y1 + pad));
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  }
+
+  // 真正的 QR 扫描 —— 输入是原图画布的 ImageData，返回候选数组
+  function runQRNow(canvas, mySeq, qrStartId) {
+    var w = canvas.width;
+    var h = canvas.height;
+    var ctx;
+    try {
+      ctx = canvas.getContext('2d', { willReadFrequently: true });
+    } catch (e) {
+      throw new Error('无法获取 canvas 2d context');
+    }
+    if (!ctx) throw new Error('canvas 2d context 不可用');
+    var imageData;
+    try {
+      imageData = ctx.getImageData(0, 0, w, h);
+    } catch (e) {
+      throw new Error('无法读取 canvas ImageData: ' + (e && e.message ? e.message : e));
+    }
+
+    var opts = {
+      formats: ['QRCode'],
+      tryHarder: true,
+      maxNumberOfSymbols: 20
+    };
+
+    // readBarcodes 是从 ImageData 直接读的路径
+    var read = root.ZXingWASM.readBarcodes;
+    if (typeof read !== 'function') {
+      throw new Error('ZXingWASM.readBarcodes 不可用');
+    }
+
+    return read(imageData, opts).then(function (results) {
+      if (mySeq !== qrSeq) return [];
+      results = Array.isArray(results) ? results : [];
+      var out = [];
+      for (var i = 0; i < results.length; i++) {
+        var r = results[i];
+        if (!r) continue;
+        // 再次确认是 QRCode（readBarcodes 只扫我们指定的 formats）
+        if (r.format && /QR/i.test(String(r.format)) === false && r.symbology && /QR/i.test(String(r.symbology)) === false) continue;
+        var rect = cornersToRect(r.position, w, h);
+        if (!rect || rect.width < 2 || rect.height < 2) continue;
+        // 去重：如果和已有的几乎重叠，跳过
+        var dup = false;
+        for (var j = 0; j < out.length; j++) {
+          var o = out[j].rect;
+          var ovW = Math.max(0, Math.min(o.x + o.width, rect.x + rect.width) - Math.max(o.x, rect.x));
+          var ovH = Math.max(0, Math.min(o.y + o.height, rect.y + rect.height) - Math.max(o.y, rect.y));
+          var area = o.width * o.height;
+          if (area > 0 && (ovW * ovH) / area > 0.85) { dup = true; break; }
+        }
+        if (dup) continue;
+        out.push({
+          id: qrStartId + i, // 例如 qr0, qr1 —— 和 OCR 的 c0 不会重复
+          key: 'qr',
+          category: '二维码',
+          text: '',           // 不暴露二维码内容
+          isQR: true,
+          rect: rect,
+          checked: true      // 默认勾选
+        });
+      }
+      return out;
+    });
   }
 
   // ---------- 结果解析 ----------
@@ -795,8 +1021,10 @@
 
   return {
     version: TESSERACT_VERSION,
+    qrVersion: ZXING_VERSION,
     languages: LANGS,
     isAvailable: isAvailable,
+    isQRAvailable: isQRAvailable,
     scan: scan,
     cancel: cancel
   };

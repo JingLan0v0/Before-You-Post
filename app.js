@@ -848,6 +848,7 @@
       var c = candidates[i];
       var li = document.createElement('li');
       li.className = 'candidate';
+      if (c.isQR) li.classList.add('candidate-qr');
 
       var label = document.createElement('label');
       var cb = document.createElement('input');
@@ -862,8 +863,13 @@
 
       var txt = document.createElement('span');
       txt.className = 'cand-text';
-      txt.textContent = c.text;
-      txt.title = c.text;
+      if (c.isQR) {
+        // 二维码候选：不暴露内容，也不要 tooltip
+        txt.textContent = '（内容已隐藏）';
+      } else {
+        txt.textContent = c.text || '';
+        txt.title = c.text || '';
+      }
 
       label.appendChild(cb);
       label.appendChild(cat);
@@ -892,11 +898,14 @@
     renderCandidates();
 
     var ocr = window.FaTuQianOcr;
-    if (!ocr || !ocr.isAvailable()) {
+    if (!ocr) {
+      // 统一扫描入口根本不存在（脚本未加载），提前返回。
+      // 不区分 Tesseract 和 zxing，任何一路脚本缺失都交给 scan() 内部处理。
       ocrState = 'unavailable';
       setScanState(false);
       autoHintEl.hidden = false;
-      autoHintEl.textContent = '未加载 OCR 引擎（请用本地 HTTP 预览），可继续手动框选遮盖。';
+      autoHintEl.textContent = '自动识别入口未加载（请用本地 HTTP 预览），可继续手动框选遮盖。';
+      setStatus('自动识别入口未加载，可手动框选遮盖。', 'error');
       updateUI();
       redraw();
       return;
@@ -920,18 +929,45 @@
       setScanState(false);
       if (!res || res.stale) return;
 
-      ocrState = 'done';
+      ocrState = (res.textOk || res.qrOk) ? 'done' : 'error';
       candidates = res.candidates || [];
       renderCandidates();
       updateUI();
       redraw();
 
-      if (candidates.length) {
-        setStatus('自动识别到 ' + candidates.length + ' 处敏感信息，确认后点「一键打码」', 'success');
-      } else {
+      // 状态汇总
+      var parts = [];
+      var n = candidates.length;
+      if (n > 0) {
+        parts.push('自动识别到 ' + n + ' 处敏感信息');
+      }
+
+      // 两路各自的完成情况
+      var notes = [];
+      if (!res.textOk && !res.qrOk) {
+        // 两路都失败
+        setStatus('自动识别未完成，可手动框选遮盖。', 'error');
         autoHintEl.hidden = false;
-        autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。';
-        setStatus('未自动识别到敏感字段，可手动框选遮盖');
+        autoHintEl.textContent = '自动识别未完成，可继续手动框选遮盖。';
+        return;
+      }
+
+      if (!res.textOk) notes.push('文字识别未完成');
+      if (!res.qrOk) notes.push('二维码检测未完成');
+
+      if (n === 0) {
+        autoHintEl.hidden = false;
+        if (notes.length) {
+          autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。（' + notes.join('，') + '）';
+          setStatus('未自动识别到敏感字段，可手动框选遮盖。', 'error');
+        } else {
+          autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。';
+          setStatus('未自动识别到敏感字段，可手动框选遮盖');
+        }
+      } else {
+        var msg = parts[0] + '，确认后点「一键打码」';
+        if (notes.length) msg += '（' + notes.join('，') + '）';
+        setStatus(msg, res.textOk && res.qrOk ? 'success' : 'success');
       }
     }).catch(function (err) {
       if (myToken !== scanToken) return;

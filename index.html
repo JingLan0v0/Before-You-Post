@@ -47,7 +47,7 @@
         <p class="auto-progress" id="ocrProgress" hidden></p>
         <ul class="candidate-list" id="candidateList"></ul>
         <button type="button" class="btn btn-primary" id="applyBtn" disabled>一键打码</button>
-        <p class="auto-hint" id="autoHint">导入图片后自动扫描姓名、手机号、地址、运单号和取件码。支持 PNG / JPG / WebP / BMP / AVIF。</p>
+        <p class="auto-hint" id="autoHint">导入图片后自动扫描姓名、手机号、地址、运单号、取件码和二维码。支持 PNG / JPG / WebP / BMP / AVIF。</p>
       </section>
 
       <dl class="info-list">
@@ -77,6 +77,7 @@
   <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.bmp,.avif" hidden>
 
   <script src="vendor/tesseract/tesseract.min.js" defer></script>
+  <script src="vendor/zxing/zxing-wasm-reader.js" defer></script>
   <script src="ocr.js" defer></script>
   <script src="app.js" defer></script>
 </body>
