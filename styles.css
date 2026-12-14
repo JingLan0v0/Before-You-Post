@@ -1,21 +1,18 @@
-/* ───────── 设计 token ─────────
-   暖灰背景 + 白色面板 + 炭黑文字 + 墨绿主色
-   无渐变、无阴影、无发光，以描边和留白建立层级 */
 :root {
-  --bg:        #F6F6F3;   /* 页面整体暖灰 */
-  --surface:   #FFFFFF;   /* 面板白底 */
-  --canvas-bg: #E9EBE7;   /* 画布周围浅中性灰，替换原深色 */
-  --border:    #DEDFDA;   /* 细边框 */
-  --border-soft:#E9EBE7;  /* 更轻的分隔 */
-  --text:      #242823;   /* 炭黑主文字 */
-  --muted:     #6A6E68;   /* 次要说明 */
-  --accent:    #2F5B51;   /* 墨绿主色：按钮、选中态 */
+  --bg:        #F6F6F3;
+  --surface:   #FFFFFF;
+  --canvas-bg: #E9EBE7;
+  --border:    #DEDFDA;
+  --border-soft:#E9EBE7;
+  --text:      #242823;
+  --muted:     #6A6E68;
+  --accent:    #2F5B51;
   --accent-hover:#264A42;
-  --accent-soft:#E3ECE7;  /* 墨绿浅色底 */
-  --danger:    #A83232;   /* 清晰深红错误 */
-  --danger-soft:#F5E6E6;  /* 错误浅底 */
+  --accent-soft:#E3ECE7;
+  --danger:    #A83232;
+  --danger-soft:#F5E6E6;
   --success:   #2E7D4F;
-  --radius:    10px;      /* 统一 8–10 px */
+  --radius:    10px;
 }
 
 * { box-sizing: border-box; }
@@ -35,7 +32,6 @@ body {
   min-height: 100vh;
 }
 
-/* ───────── 头部 ───────── */
 .app-header {
   padding: 24px 28px 12px;
 }
@@ -53,7 +49,6 @@ body {
   font-size: 13px;
 }
 
-/* ───────── 电脑端布局：左画布 + 右侧栏 280–320px ───────── */
 .app-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
@@ -64,7 +59,6 @@ body {
 
 .editor-pane { min-width: 0; }
 
-/* ───────── 画布周围：浅灰底 + 工具条 ───────── */
 .tool-bar {
   display: flex;
   gap: 8px;
@@ -88,7 +82,6 @@ body {
   border-color: #C9D4CE;
 }
 
-/* 明显的焦点样式：墨绿外描边 */
 .tool-btn:focus-visible,
 .btn:focus-visible,
 .editor-canvas:focus-visible,
@@ -97,7 +90,6 @@ body {
   outline-offset: 2px;
 }
 
-/* 工具选中态：墨绿实底 + 内白描边，一眼可辨 */
 .tool-btn[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
@@ -115,7 +107,6 @@ body {
   cursor: not-allowed;
 }
 
-/* ───────── 画布容器：浅中性灰，收掉深色留白 ───────── */
 .canvas-wrap {
   position: relative;
   background: var(--canvas-bg);
@@ -139,7 +130,6 @@ body {
 
 .editor-canvas.is-erasing { cursor: pointer; }
 
-/* ───────── 空状态 ───────── */
 .empty-state {
   position: absolute;
   inset: 0;
@@ -160,11 +150,9 @@ body {
   color: var(--muted);
 }
 
-/* 按端区分导入说明 */
 .hint-mobile  { display: none; }
 .hint-desktop { display: inline; }
 
-/* ───────── 图片错误提示 ───────── */
 .image-error {
   margin: 10px 0 0;
   padding: 9px 12px;
@@ -177,7 +165,6 @@ body {
 }
 .image-error[hidden] { display: none; }
 
-/* ───────── 拖拽遮罩 ───────── */
 .drag-overlay {
   position: absolute;
   inset: 0;
@@ -196,7 +183,6 @@ body {
 .empty-state[hidden],
 .drag-overlay[hidden] { display: none; }
 
-/* ───────── 侧栏：纯白面板 + 细边框 ───────── */
 .side-pane {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -213,7 +199,6 @@ body {
   gap: 10px;
 }
 
-/* ───────── 按钮 ───────── */
 .btn {
   appearance: none;
   border: 1px solid var(--border);
@@ -238,7 +223,6 @@ body {
   cursor: not-allowed;
 }
 
-/* 主按钮：墨绿实底 */
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -258,7 +242,6 @@ body {
   opacity: 1;
 }
 
-/* ───────── 自动识别区 ───────── */
 .auto-section {
   display: flex;
   flex-direction: column;
@@ -296,7 +279,6 @@ body {
 .auto-progress[hidden],
 .auto-hint[hidden] { display: none; }
 
-/* ───────── 候选列表 ───────── */
 .candidate-list {
   list-style: none;
   margin: 0;
@@ -332,7 +314,6 @@ body {
   accent-color: var(--accent);
 }
 
-/* 字段类型徽章：墨绿浅底 */
 .cand-cat {
   flex-shrink: 0;
   padding: 1px 7px;
@@ -343,13 +324,27 @@ body {
   font-weight: 600;
 }
 
-/* 识别结果：自然换行 */
 .cand-text {
   font-size: 12px;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.candidate-uncertain .cand-text { color: var(--danger, #c0392b); }
+.cand-uncertain {
+  display: inline-block;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 4px;
+  background: rgba(255, 193, 7, 0.18);
+  color: #b8860b;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: help;
 }
 
 .auto-hint {
@@ -367,7 +362,6 @@ body {
 }
 .export-hint[hidden] { display: none; }
 
-/* ───────── 信息列表 ───────── */
 .info-list {
   margin: 0;
   display: flex;
@@ -399,7 +393,6 @@ body {
   color: var(--text);
 }
 
-/* ───────── 隐私复核提示 ───────── */
 .review-note {
   margin: 0;
   padding: 10px 12px;
@@ -411,7 +404,6 @@ body {
   line-height: 1.55;
 }
 
-/* ───────── 状态消息 ───────── */
 .status {
   margin: 0;
   min-height: 20px;
@@ -422,14 +414,9 @@ body {
 .status.is-success { color: var(--success); }
 .status.is-error   { color: var(--danger); }
 
-/* 桌面不显示窄屏底部栏 */
 .mobile-bar { display: none; }
 
 
-/* ═══════════════════════════════════════════════════════
-   手机竖屏：单列布局 + 底部固定操作栏
-   320 / 390 / 430 px 宽度下无横向滚动、最后一项能滚到底栏上方
-═══════════════════════════════════════════════════════ */
 @media (max-width: 760px) {
   html, body { overflow-x: hidden; }
 
@@ -445,7 +432,6 @@ body {
     padding: 10px 14px 20px;
   }
 
-  /* 侧栏拆成单列，按阅读顺序排列 */
   .side-pane { display: contents; }
 
   .editor-pane { order: 1; }
@@ -458,7 +444,6 @@ body {
   .hint-mobile  { display: inline; }
   .hint-desktop { display: none; }
 
-  /* 单列下每块内容独立为卡片 */
   .actions,
   .auto-section,
   .info-list,
@@ -469,7 +454,6 @@ body {
     padding: 14px 16px;
   }
 
-  /* 未导入时首屏只显示标题 + 画布空态 */
   body:not(.has-image) .tool-bar,
   body:not(.has-image) .actions,
   body:not(.has-image) .auto-section,
@@ -504,7 +488,6 @@ body {
 
   .candidate-list { max-height: none; }
 
-  /* 候选整行点击区至少 44 px */
   .candidate label {
     min-width: 0;
     min-height: 44px;
@@ -534,7 +517,6 @@ body {
     word-break: break-word;
   }
 
-  /* 底部固定操作栏：实色 + 细分隔线 + 安全区 */
   .mobile-bar:not([hidden]) {
     position: fixed;
     left: 0;

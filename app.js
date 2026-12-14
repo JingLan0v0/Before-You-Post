@@ -1,15 +1,10 @@
 'use strict';
 
-/* 发图前：本地截图遮盖工具。仅导入、遮盖、导出。所有处理在浏览器内完成，不上传、不改原文件。 */
 
 (function () {
-  // ---------- 常量 ----------
-  var MAX_SIDE = 8192; // 单边最大像素
-  var MAX_PIXELS = 24000000; // 总像素上限（2400 万）
+  var MAX_SIDE = 8192;
+  var MAX_PIXELS = 24000000;
 
-  // 本轮支持的图片格式：PNG / JPEG / WebP / BMP / AVIF
-  // 浏览器可能在 File.type 上给出扩展名映射的 MIME，然后在真正解码时 fallback 到实际文件头对应的解码器。
-  // 因此：MIME 白名单通过后，仍需用 magic bytes 文件头二次校验——防止真实 GIF 改名为 .png 被 Chromium 接受。
   var SUPPORTED_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'];
   var SUPPORTED_MIMES = {
     'image/png': 1,
@@ -18,7 +13,6 @@
     'image/bmp': 1,
     'image/avif': 1
   };
-  // MIME → magic 校验 ext 的映射（用于分支 A，浏览器给了 MIME 时也需要 magic 校验）
   var MIME_TO_MAGIC = {
     'image/png': 'png',
     'image/jpeg': 'jpg',
@@ -26,12 +20,10 @@
     'image/bmp': 'bmp',
     'image/avif': 'avif'
   };
-  // 明确不支持但常见的格式，用于给出原因性提示
   var KNOWN_UNSUPPORTED_EXTS = ['heic', 'heif', 'tiff', 'gif'];
 
   var ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.bmp,.avif';
 
-  // ---------- DOM ----------
   var canvas = document.getElementById('canvas');
   var ctx = canvas.getContext('2d');
   var dropZone = document.getElementById('dropZone');
@@ -62,33 +54,29 @@
   var applyBtnHomeNext = applyBtn.nextSibling;
   var mobileQuery = window.matchMedia('(max-width: 760px)');
 
-  // ---------- 状态 ----------
-  // 仅保存在内存中的源画布，存放解码后的原图
   var sourceCanvas = document.createElement('canvas');
   var sourceCtx = sourceCanvas.getContext('2d');
 
   var hasImage = false;
   var imageInfo = { name: '', width: 0, height: 0 };
-  var masks = []; // 已确认遮盖：{x, y, width, height}
-  var importSeq = 0; // 导入序号，防止较早解码覆盖较新选择
-  var candidates = []; // 自动识别候选：{id, key, category, text, rect, checked}
-  var scanToken = 0; // 自动识别序号，换图或重新扫描时递增
-  var ocrState = 'idle'; // idle | scanning | done | error | unavailable
+  var masks = [];
+  var importSeq = 0;
+  var candidates = [];
+  var scanToken = 0;
+  var ocrState = 'idle';
+  var uncertainBarSaved = 0; // 遮盖应用后仍保留的不确定条码数，换图清零
 
-  // 当前正在绘制的草稿
   var drawing = false;
   var activePointerId = null;
-  var startPoint = null; // {x, y} 原图坐标
-  var draft = null; // {x, y, width, height}
+  var startPoint = null;
+  var draft = null;
 
-  // 当前工具：select 框选 | erase 橡皮擦
   var tool = 'select';
   var erasePointerId = null;
-  var eraseStartClient = null; // 按下时的屏幕 CSS 坐标 {x, y}
-  var eraseTolerance = 4; // 屏幕 CSS 像素：鼠标 4，触摸 8
+  var eraseStartClient = null;
+  var eraseTolerance = 4;
   var eraseMoved = false;
 
-  // ---------- 工具 ----------
   function clamp(v, min, max) {
     return v < min ? min : v > max ? max : v;
   }
@@ -110,7 +98,6 @@
     imageErrorEl.hidden = true;
   }
 
-  // 导入失败统一入口：选图区域附近与状态栏同时显示具体原因
   function failImport(message) {
     showImageError(message);
     setStatus(message, 'error');
@@ -124,7 +111,6 @@
     return n;
   }
 
-  // 统一导出条件：按钮状态和 exportPng 入口都调用这里
   function canExport() {
     var pending = checkedCount();
 
@@ -151,9 +137,6 @@
     return { ok: true, reason: '' };
   }
 
-  // ---------- 响应式布局 ----------
-  // 窄屏且已导入时，把现有的导出/一键打码按钮与导出提示移入底部固定栏；
-  // 桌面或未导入时恢复原位置。按钮本身与事件、状态逻辑保持不变。
   function syncLayout() {
     var mobile = mobileQuery.matches;
     document.body.classList.toggle('has-image', hasImage);
@@ -165,7 +148,6 @@
         mobileBar.appendChild(applyBtn);
       }
       mobileBar.hidden = false;
-      // 精确预留底栏高度（含提示行与安全区），保证最后一项能滚到操作栏上方
       document.body.style.paddingBottom = mobileBar.offsetHeight + 'px';
     } else {
       if (exportHintEl.parentNode === mobileBar) {
@@ -178,7 +160,6 @@
     }
   }
 
-  // ---------- UI 同步 ----------
   function updateUI() {
     emptyState.hidden = hasImage;
     changeBtn.hidden = !hasImage;
@@ -200,7 +181,6 @@
     exportBtn.title = gate.ok ? '导出已打码的 PNG' : gate.reason;
     applyBtn.disabled = !hasImage || checked === 0;
 
-    // 没有已应用的遮盖块时禁用橡皮擦，并回到框选模式
     eraseToolBtn.disabled = masks.length === 0;
     if (masks.length === 0 && tool === 'erase') setTool('select');
 
@@ -215,16 +195,12 @@
     syncLayout();
   }
 
-  // ---------- 遮盖样式：完全不透明的纯黑 ----------
-  // 画布预览与 PNG 导出共用同一个绘制函数
   function drawMask(targetCtx, m) {
     targetCtx.fillStyle = '#000000';
     targetCtx.fillRect(m.x, m.y, m.width, m.height);
   }
 
-  // ---------- 工具切换：框选 / 橡皮擦 ----------
   function setTool(next) {
-    // 没有已应用的遮盖块时不能使用橡皮擦
     if (next === 'erase' && masks.length === 0) next = 'select';
     tool = next;
     selectToolBtn.setAttribute('aria-pressed', tool === 'select' ? 'true' : 'false');
@@ -232,7 +208,6 @@
     canvas.classList.toggle('is-erasing', tool === 'erase');
   }
 
-  // 从 masks 末尾（最上层）开始命中测试，只删除第一块命中的遮盖
   function eraseAt(p) {
     for (var i = masks.length - 1; i >= 0; i--) {
       var m = masks[i];
@@ -250,23 +225,18 @@
     }
   }
 
-  // ---------- 重绘显示画布 ----------
   function redraw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!hasImage) return;
 
-    // 原图
     ctx.drawImage(sourceCanvas, 0, 0);
 
-    // 已确认遮盖：低饱和灰紫色马赛克
     for (var i = 0; i < masks.length; i++) {
       drawMask(ctx, masks[i]);
     }
 
-    // 自动识别候选框（仅显示，不写入导出）
     drawCandidates();
 
-    // 当前草稿预览：半透明墨绿填充 + 墨绿描边（仅用于预览，不写入导出）
     if (draft) {
       ctx.fillStyle = 'rgba(47, 91, 81, 0.45)';
       ctx.fillRect(draft.x, draft.y, draft.width, draft.height);
@@ -276,7 +246,6 @@
     }
   }
 
-  // 候选框只画在显示画布上，导出时不会出现
   function drawCandidates() {
     if (!candidates.length) return;
 
@@ -311,7 +280,6 @@
     ctx.restore();
   }
 
-  // ---------- 导入 ----------
   function loadImage(url) {
     return new Promise(function (resolve, reject) {
       var img = new Image();
@@ -326,11 +294,10 @@
   }
 
   function openFilePicker() {
-    fileInput.value = ''; // 允许同一文件再次选择
+    fileInput.value = '';
     fileInput.click();
   }
 
-  // 从文件名提取小写扩展名（不含点）
   function extOf(name) {
     if (!name) return '';
     var dot = name.lastIndexOf('.');
@@ -338,14 +305,7 @@
     return name.slice(dot + 1).toLowerCase();
   }
 
-  // 文件头 magic bytes 校验：按 ext 读文件头确认格式。
-  // 返回 Promise<{ ok: bool; unreadable?: bool; reason?: string }>。
-  // - unreadable=true 表示文件头本身无法读取（slice/arrayBuffer 抛错），
-  //   调用方应走"无法读取图片文件"提示
-  // - reason 在 ok=false 时给出具体原因，帮助定位
-  // AVIF 分支特殊：先读 offset 0~7 拿到 ftyp box 声明长度，再读完整 box 扫 brands。
   async function checkMagicBytes(file, ext) {
-    // 先读能覆盖基本 magic 的最小头（ftyp offset 0~31 足够拿 box size + 多个 brand）
     var PRE = 32;
     var head;
     try {
@@ -376,16 +336,6 @@
     }
   }
 
-  // AVIF magic 校验（ISOBMFF ftyp box）—— 完整 box 边界驱动的精确扫描。
-  // 结构：
-  //   offset 0~3  = box size (uint32 big-endian)
-  //   offset 4~7  = box type ('ftyp' = 0x66747970)
-  //   offset 8~11 = major brand (4CC)
-  //   offset 12~15 = minor version
-  //   offset 16..box_size = compatible brands（每 4 字节一个）
-  //   box size == 1 → offset 8~15 是 8 字节 extended size
-  // 规则：major brand 或任一 compatible brand 为 'avif' → 通过。
-  // 边界校验：box size 必须 ≥ 16、≤ file.size、且 box type 必须是 'ftyp'。
   async function checkAvifMagic(file, head) {
     if (head.length < 8) {
       return { ok: false, reason: '文件头太短，无法识别 ISOBMFF box' };
@@ -394,13 +344,11 @@
       return { ok: false, reason: '不是 ISOBMFF (ftyp)' };
     }
 
-    // 读 box size
     var boxSize = (head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
     if (boxSize === 0) {
       return { ok: false, reason: 'ftyp box size 非法 (boxSize=0)' };
     }
     if (boxSize === 1) {
-      // extended size：offset 8~15 是真实 size（uint64 big-endian）
       if (head.length < 16) {
         return { ok: false, reason: 'extended ftyp size 需要 16 字节文件头' };
       }
@@ -411,17 +359,14 @@
       return { ok: false, reason: 'ftyp box size 过小 (' + boxSize + ')' };
     }
 
-    // box size 不能超出文件实际长度
     try {
       var fileSize = file.size || 0;
       if (fileSize > 0 && boxSize > fileSize) {
         return { ok: false, reason: 'ftyp box size=' + boxSize + ' 超出文件长度 ' + fileSize };
       }
     } catch (e) {
-      // file.size 不可用时不拦截
     }
 
-    // 如果 boxSize > 已读的 32 字节，补读
     var data = head;
     if (boxSize > data.length) {
       var need = boxSize - data.length;
@@ -436,11 +381,9 @@
       }
     }
 
-    // major brand（offset 8~11）
     var major = String.fromCharCode(data[8], data[9], data[10], data[11]).toLowerCase();
     if (major === 'avif') return { ok: true };
 
-    // 扫 compatible brands：offset 16 起，每 4 字节一个，直到 boxSize
     var brands = [major];
     for (var p = 16; p + 4 <= boxSize; p += 4) {
       var cb = String.fromCharCode(data[p], data[p+1], data[p+2], data[p+3]).toLowerCase();
@@ -451,22 +394,14 @@
     return { ok: false, reason: 'ISOBMFF ftyp 不含 avif brand (brands=' + brands.join(',') + ')' };
   }
 
-  // 判断文件格式是否属于本轮支持集合
-  // 返回 { ok: bool; reason?: string; via?: 'mime' | 'ext'; ext?: string }
-  // 分支规则：
-  //   A. 浏览器给了有效非 generic MIME → 严格按 SUPPORTED_MIMES 查，HEIC / HEIF 也走同一条提示
-  //   B. MIME 为空或 application/octet-stream → 按扩展名回退
-  //   C. 无 MIME 也无扩展名 → 拒绝
   function checkFileFormat(file) {
     var mime = (file.type || '').toLowerCase();
     var ext = extOf(file.name);
 
-    // 分支 A：浏览器已返回有效 MIME
     if (mime && mime !== 'application/octet-stream') {
       if (SUPPORTED_MIMES[mime]) {
         return { ok: true, via: 'mime', ext: MIME_TO_MAGIC[mime] };
       }
-      // 明确不支持但常见的 MIME：HEIC / HEIF 统一走同一条提示
       if (mime === 'image/heic' || mime === 'image/heif' || mime === 'image/heic-sequence' || mime === 'image/heif-sequence') {
         return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
       }
@@ -474,27 +409,21 @@
         '当前浏览器不支持这种图片格式（' + mime + '），请改用 PNG / JPG / WebP / BMP / AVIF' };
     }
 
-    // 分支 B：MIME 不可靠（空 或 generic），回退扩展名
     if (ext) {
-      // HEIC / HEIF 无论从哪里识别到，都统一同一条提示
       if (ext === 'heic' || ext === 'heif') {
         return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
       }
-      // 其他已知但不支持的扩展名
       if (KNOWN_UNSUPPORTED_EXTS.indexOf(ext) >= 0) {
         return { ok: false, reason:
           '当前版本暂不支持 .' + ext.toUpperCase() + ' 格式，请改用 PNG / JPG / WebP / BMP / AVIF' };
       }
-      // 扩展名在支持列表里 → 通过，后续再做 magic bytes 校验
       if (SUPPORTED_EXTS.indexOf(ext) >= 0) {
         return { ok: true, via: 'ext', ext: ext };
       }
-      // 扩展名完全未知
       return { ok: false, reason:
         '不支持的图片格式（.' + ext + '），请选择 PNG / JPG / WebP / BMP / AVIF' };
     }
 
-    // 分支 C：无扩展名也无 MIME
     return { ok: false, reason:
       '无法识别的图片格式，请选择带扩展名的 PNG / JPG / WebP / BMP / AVIF 文件' };
   }
@@ -504,30 +433,20 @@
   async function importFile(file) {
     if (!file) return;
 
-    // 每次收到新文件先更新导入序号，再校验类型，
-    // 以防上一次还在解码的图片随后覆盖当前状态
     var seq = ++importSeq;
 
-    // 类型校验：MIME 严格查表 + 扩展名回退。Chromium 会忽略 File.type
-    // 按实际文件头选解码器，所以即使 MIME 白名单通过，仍需 magic bytes 二次校验。
     var fmt = checkFileFormat(file);
     if (!fmt.ok) {
-      // checkFileFormat 本身是同步的，且序号刚递增，不会过期
       failImport(fmt.reason);
       return;
     }
 
-    // 所有通过 checkFileFormat 的路径都做 magic bytes 文件头校验
-    // （分支 A via='mime' 和分支 B via='ext' 同等待遇）
     var magic = await checkMagicBytes(file, fmt.ext);
 
-    // ★ 顺序保护：异步操作返回后先检查序号，过期请求直接丢弃，
-    // 不显示错误、不清除错误、不开始解码。保留当前编辑状态。
     if (seq !== importSeq) return;
 
     if (!magic.ok) {
       if (magic.unreadable) {
-        // 文件头根本读不到：保留当前图片和遮盖，不显示过期错误
         failImport('无法读取图片文件，请确认文件未损坏或权限正确');
       } else {
         failImport(
@@ -539,7 +458,6 @@
       return;
     }
 
-    // 每次开始导入先清除上一次的导入错误提示
     hideImageError();
 
     var url = URL.createObjectURL(file);
@@ -547,7 +465,6 @@
 
     try {
       img = await loadImage(url);
-      // 解码完成后若已有更新的导入，丢弃本次结果
       if (seq !== importSeq) return;
 
       if (!img.naturalWidth || !img.naturalHeight) {
@@ -557,8 +474,6 @@
       var w = img.naturalWidth;
       var h = img.naturalHeight;
 
-      // 尺寸检查提前到更换确认与画布分配之前：
-      // 超限则提示并返回，保留当前图片和已添加的遮盖
       var tooWide = w > MAX_SIDE || h > MAX_SIDE;
       var tooManyPixels = w * h > MAX_PIXELS;
       if (tooWide || tooManyPixels) {
@@ -572,7 +487,6 @@
         return;
       }
 
-      // 有已绘制遮盖时，更换前先确认（此时尚未替换源图，取消即保留当前状态）
       if (masks.length > 0) {
         var ok = window.confirm('更换图片将清空已添加的遮盖，确定继续吗？');
         if (!ok) {
@@ -581,20 +495,17 @@
         }
       }
 
-      // 先将有效的新图绘制到临时画布，成功后再替换源图及界面状态
       var tmpCanvas = document.createElement('canvas');
       tmpCanvas.width = w;
       tmpCanvas.height = h;
       var tmpCtx = tmpCanvas.getContext('2d');
       tmpCtx.drawImage(img, 0, 0);
 
-      // 换图：终止旧图的识别并清空旧候选，避免旧框画到新图上
       if (window.FaTuQianOcr) window.FaTuQianOcr.cancel();
       scanToken++;
       candidates = [];
       ocrState = 'idle';
 
-      // 替换源图
       sourceCanvas = tmpCanvas;
       sourceCtx = tmpCtx;
       canvas.width = w;
@@ -603,6 +514,7 @@
       hasImage = true;
       imageInfo = { name: file.name, width: w, height: h };
       masks = [];
+      uncertainBarSaved = 0;
       draft = null;
       drawing = false;
       activePointerId = null;
@@ -616,12 +528,9 @@
       redraw();
       setStatus('已载入 ' + file.name + '（' + w + ' × ' + h + '）', 'success');
 
-      // 导入成功后自动扫描
       startAutoScan();
     } catch (err) {
       if (seq !== importSeq) return;
-      // 解码失败：文件本身坏了，或浏览器不支持这种编码变体（例如某些 AVIF 特性）
-      // 失败时保留当前图片和已添加的遮盖
       var ext = extOf(file.name);
       var more = '';
       if (ext === 'webp' || ext === 'avif' || ext === 'bmp') {
@@ -629,19 +538,15 @@
       }
       failImport('图片无法打开（' + file.name + more + '），请改用 ' + ACCEPT_LABEL);
     } finally {
-      // 无论成功失败，及时释放导入用 URL
       if (url) {
         try {
           URL.revokeObjectURL(url);
         } catch (e) {
-          /* 忽略 */
         }
       }
     }
   }
 
-  // ---------- 坐标映射：DOM 坐标 -> 原图坐标 ----------
-  // clampResult 为 false 时返回未取整/未限制的原图坐标（用于位移判定）
   function toSourcePoint(clientX, clientY, clampResult) {
     var rect = canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
@@ -656,7 +561,6 @@
     return { x: x, y: y };
   }
 
-  // 由起点和当前点生成矩形（任意方向）：floor 左上，ceil 右下
   function makeRect(p0, p1) {
     var x1 = Math.floor(Math.min(p0.x, p1.x));
     var y1 = Math.floor(Math.min(p0.y, p1.y));
@@ -665,7 +569,6 @@
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
   }
 
-  // ---------- Pointer Events 绘制与擦除 ----------
   function onPointerDown(e) {
     if (!hasImage) return;
     if (!e.isPrimary) return;
@@ -674,7 +577,6 @@
     var p = toSourcePoint(e.clientX, e.clientY);
     if (!p) return;
 
-    // 橡皮擦：记录按下时的屏幕坐标，按指针类型设置屏幕 CSS 像素容差
     if (tool === 'erase') {
       if (!masks.length) return;
       erasePointerId = e.pointerId;
@@ -684,7 +586,6 @@
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch (err) {
-        /* 忽略不支持 */
       }
       e.preventDefault();
       return;
@@ -698,13 +599,11 @@
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (err) {
-      /* 忽略不支持 */
     }
     e.preventDefault();
   }
 
   function onPointerMove(e) {
-    // 橡皮擦：屏幕 CSS 像素距离超过容差即视为拖动，本次手势不能再删除
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
       if (eraseStartClient) {
         var dx = e.clientX - eraseStartClient.x;
@@ -723,8 +622,6 @@
     e.preventDefault();
   }
 
-  // 用 pointerup 的实际坐标确认遮盖：先以未取整坐标判定两轴都至少移动 1 个原图像素，
-  // 再取整生成矩形，避免单击或单轴拖动产生误遮盖
   function commitDrawing(end, rawEnd) {
     if (!drawing) return;
     drawing = false;
@@ -744,7 +641,6 @@
     redraw();
   }
 
-  // pointercancel 或意外失去指针捕获：只清理草稿，保留已有遮盖
   function cancelDrawing() {
     if (!drawing) return;
     drawing = false;
@@ -756,7 +652,6 @@
   }
 
   function onPointerUp(e) {
-    // 橡皮擦：松开时再次比较按下位置，覆盖全程没有 pointermove 的情况
     if (erasePointerId !== null && e.pointerId === erasePointerId) {
       var moved = eraseMoved;
       if (eraseStartClient) {
@@ -765,7 +660,6 @@
         if (dx * dx + dy * dy > eraseTolerance * eraseTolerance) moved = true;
       }
 
-      // 松开在画布外时只清理状态，不做命中测试
       var cr = canvas.getBoundingClientRect();
       var inside = cr.width > 0 && cr.height > 0 &&
         e.clientX >= cr.left && e.clientX <= cr.right &&
@@ -778,7 +672,6 @@
       try {
         canvas.releasePointerCapture(e.pointerId);
       } catch (err) {
-        /* 忽略 */
       }
 
       if (!moved && inside) {
@@ -795,7 +688,6 @@
     try {
       canvas.releasePointerCapture(e.pointerId);
     } catch (err) {
-      /* 忽略 */
     }
     commitDrawing(end, rawEnd);
     e.preventDefault();
@@ -825,7 +717,6 @@
     cancelDrawing();
   }
 
-  // ---------- 自动识别 ----------
   function setScanState(active, text) {
     if (active) {
       ocrProgressEl.hidden = false;
@@ -864,11 +755,21 @@
       var txt = document.createElement('span');
       txt.className = 'cand-text';
       if (c.isQR) {
-        // 二维码候选：不暴露内容，也不要 tooltip
         txt.textContent = '（内容已隐藏）';
       } else {
         txt.textContent = c.text || '';
         txt.title = c.text || '';
+      }
+
+      // 边界不确定标记（一维码专用）
+      if (c.uncertain) {
+        var warnTag = document.createElement('span');
+        warnTag.className = 'cand-uncertain';
+        warnTag.textContent = '边界不确定';
+        warnTag.title = '条纹对比度不足或相邻暗色干扰，建议手动补框';
+        li.classList.add('candidate-uncertain');
+        txt.appendChild(document.createTextNode(' '));
+        txt.appendChild(warnTag);
       }
 
       label.appendChild(cb);
@@ -899,8 +800,6 @@
 
     var ocr = window.FaTuQianOcr;
     if (!ocr) {
-      // 统一扫描入口根本不存在（脚本未加载），提前返回。
-      // 不区分 Tesseract 和 zxing，任何一路脚本缺失都交给 scan() 内部处理。
       ocrState = 'unavailable';
       setScanState(false);
       autoHintEl.hidden = false;
@@ -929,45 +828,59 @@
       setScanState(false);
       if (!res || res.stale) return;
 
-      ocrState = (res.textOk || res.qrOk) ? 'done' : 'error';
+      // 至少 OCR、QR、Bar 三路中有一路成功就标记为 done
+      var anyOk = res.textOk || res.qrOk || res.barOk;
+      ocrState = anyOk ? 'done' : 'error';
       candidates = res.candidates || [];
       renderCandidates();
       updateUI();
       redraw();
 
-      // 状态汇总
       var parts = [];
       var n = candidates.length;
       if (n > 0) {
         parts.push('自动识别到 ' + n + ' 处敏感信息');
       }
 
-      // 两路各自的完成情况
-      var notes = [];
-      if (!res.textOk && !res.qrOk) {
-        // 两路都失败
+      // 区分「扫描失败」和「扫描完成没找到」：
+      // notes 只记录**失败**情况（res.xxxOk === false 表示该路抛错），
+      // res.xxxOk === true 但对应 count === 0 是正常的"扫描完成没找到"。
+      var failed = [];
+      if (!res.textOk) failed.push('文字识别');
+      if (!res.qrOk) failed.push('二维码检测');
+      if (!res.barOk) failed.push('条形码检测');
+
+      if (!anyOk) {
         setStatus('自动识别未完成，可手动框选遮盖。', 'error');
         autoHintEl.hidden = false;
         autoHintEl.textContent = '自动识别未完成，可继续手动框选遮盖。';
         return;
       }
 
-      if (!res.textOk) notes.push('文字识别未完成');
-      if (!res.qrOk) notes.push('二维码检测未完成');
-
       if (n === 0) {
         autoHintEl.hidden = false;
-        if (notes.length) {
-          autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。（' + notes.join('，') + '）';
-          setStatus('未自动识别到敏感字段，可手动框选遮盖。', 'error');
+        if (failed.length) {
+          autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。（' + failed.join('、') + '未完成）';
+          setStatus('未自动识别到敏感字段，可手动框选遮盖。（' + failed.join('、') + '未完成）', 'warn');
         } else {
           autoHintEl.textContent = '未识别到可自动遮盖的字段，可手动框选。';
           setStatus('未自动识别到敏感字段，可手动框选遮盖');
         }
       } else {
-        var msg = parts[0] + '，确认后点「一键打码」';
-        if (notes.length) msg += '（' + notes.join('，') + '）';
-        setStatus(msg, res.textOk && res.qrOk ? 'success' : 'success');
+        var onlyBars = candidates.every(function (c) { return c.isBarcode; });
+        var noChecked = candidates.every(function (c) { return !c.checked; });
+        var uncBars = candidates.filter(function (c) { return c.isBarcode && c.uncertain; });
+        var uncNote = '';
+        if (uncBars.length) uncNote = '  注意：' + uncBars.length + '  个条形码边界不确定，请在该位置手动补框。';
+        if (onlyBars && noChecked) {
+          var barCount = candidates.length;
+          var prefix = failed.length ? '注意：' + failed.join('、') + '未完成。' : '';
+          setStatus(prefix + '识别到 ' + barCount + ' 个条形码，请勾选要遮盖的条形码后点「一键打码」。' + uncNote, 'warn');
+        } else {
+          var msg = parts[0] + '，确认后点「一键打码」' + uncNote;
+          if (failed.length) msg += '（' + failed.join('、') + '未完成）';
+          setStatus(msg, (failed.length || uncBars.length) ? 'warn' : 'success');
+        }
       }
     }).catch(function (err) {
       if (myToken !== scanToken) return;
@@ -996,16 +909,26 @@
         height: picked[j].height
       });
     }
+
+    // 在清空候选前，保存仍为 uncertain 的条码数（含未勾选的）
+    uncertainBarSaved = 0;
+    for (var k = 0; k < candidates.length; k++) {
+      if (candidates[k].isBarcode && candidates[k].uncertain) uncertainBarSaved++;
+    }
+
     candidates = [];
     renderCandidates();
     autoHintEl.hidden = false;
-    autoHintEl.textContent = '已应用自动遮盖，可继续手动补框或导出 PNG。';
+    var hintText = '已应用自动遮盖，可继续手动补框或导出 PNG。';
+    if (uncertainBarSaved > 0) hintText += '  ' + uncertainBarSaved + '  个条形码边界不确定，请在该位置手动补框。';
+    autoHintEl.textContent = hintText;
     updateUI();
     redraw();
-    setStatus('已加入 ' + picked.length + ' 处遮盖，可继续补框或导出 PNG', 'success');
+    var baseMsg = '已加入 ' + picked.length + ' 处遮盖，可继续补框或导出 PNG';
+    if (uncertainBarSaved > 0) baseMsg += '  注意：仍有 ' + uncertainBarSaved + '  个条形码边界不确定，请手动补框。';
+    setStatus(baseMsg, uncertainBarSaved ? 'warn' : 'success');
   }
 
-  // ---------- 导出 ----------
   function exportPng() {
     var gate = canExport();
     if (!gate.ok) {
@@ -1018,14 +941,11 @@
     out.height = sourceCanvas.height;
     var octx = out.getContext('2d');
 
-    // 绘制源图 + 所有已确认遮盖（纯黑不透明）。不包含草稿与选区边框。
     octx.drawImage(sourceCanvas, 0, 0);
     for (var i = 0; i < masks.length; i++) {
       drawMask(octx, masks[i]);
     }
 
-    // 在调用 toBlob 前从当前图片名生成导出文件名，
-    // 避免换图后旧的异步导出使用新图的名字
     var base = imageInfo.name.replace(/\.[^.]+$/, '');
     var outName = base + '-已打码.png';
 
@@ -1044,12 +964,10 @@
         a.click();
         a.remove();
 
-        // 下载触发后适时释放 URL
         setTimeout(function () {
           try {
             URL.revokeObjectURL(outUrl);
           } catch (e) {
-            /* 忽略 */
           }
         }, 4000);
 
@@ -1060,7 +978,6 @@
     }
   }
 
-  // ---------- 拖放 ----------
   function onDragOver(e) {
     if (!e.dataTransfer) return;
     e.preventDefault();
@@ -1069,7 +986,6 @@
   }
 
   function onDragLeave(e) {
-    // 仅在真正离开 dropZone 时隐藏，避免内部元素移动造成闪烁
     if (dropZone.contains(e.relatedTarget)) return;
     dragOverlay.hidden = true;
   }
@@ -1081,9 +997,7 @@
     importFile(e.dataTransfer.files[0]);
   }
 
-  // ---------- 事件绑定 ----------
   function init() {
-    // 运行时同步选择器可接受的格式（与 SUPPORTED_EXTS / SUPPORTED_MIMES 保持一致）
     fileInput.accept = ACCEPT_ATTR;
 
     selectBtn.addEventListener('click', openFilePicker);
@@ -1097,7 +1011,6 @@
       setTool('erase');
     });
 
-    // 断点切换或旋屏时同步单列布局与底部操作栏
     if (mobileQuery.addEventListener) {
       mobileQuery.addEventListener('change', syncLayout);
     } else if (mobileQuery.addListener) {
@@ -1111,19 +1024,16 @@
       }
     });
 
-    // 编辑区点击空白也能打开选择器（未载入图片时）
     dropZone.addEventListener('click', function (e) {
       if (!hasImage && e.target === dropZone) {
         openFilePicker();
       }
     });
 
-    // 拖放
     dropZone.addEventListener('dragover', onDragOver);
     dropZone.addEventListener('dragleave', onDragLeave);
     dropZone.addEventListener('drop', onDrop);
 
-    // 绘制
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);

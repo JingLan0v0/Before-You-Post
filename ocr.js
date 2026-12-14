@@ -1,12 +1,5 @@
 'use strict';
 
-/*
- * 发图前 · 本地 OCR 自动识别
- *
- * 使用 tesseract.js 7.0.0（同源 vendor 目录）在浏览器内识别简体中文与英文，
- * 并从 blocks 结果中提取手机号、姓名、地址、运单号、取件码及其原图坐标。
- * 图片与识别文本只保留在浏览器内存中，不发起任何外部请求。
- */
 
 (function (root, factory) {
   var api = factory(root);
@@ -20,10 +13,8 @@
   var TESSERACT_VERSION = '7.0.0';
   var LANGS = 'chi_sim+eng';
 
-  // QR 扫描引擎
   var ZXING_VERSION = '3.1.8';
 
-  // ---------- 同源资源路径 ----------
   function vendorUrl(rel) {
     if (typeof document !== 'undefined' && document.baseURI) {
       return new URL(rel, document.baseURI).href;
@@ -34,10 +25,8 @@
   var workerPath = vendorUrl('vendor/tesseract/worker.min.js');
   var corePath = vendorUrl('vendor/tesseract-core/');
   var langPath = vendorUrl('vendor/tessdata/');
-  // zxing-wasm reader IIFE 和 WASM 都放在 vendor/zxing/
   var zxingDir = vendorUrl('vendor/zxing/');
 
-  // ---------- worker 生命周期 ----------
   var worker = null;
   var workerPromise = null;
   var workerGen = 0;
@@ -45,10 +34,9 @@
   var busy = false;
   var progressHandler = null;
 
-  // QR 引擎状态：Promise.allSettled 里如果 zxing 不可用，返回 qrOk:false
-  var qrReady = null; // Promise<void> —— prepareZXingModule 完成后 resolve
-  var qrSeq = 0;      // 令牌，换图时递增让旧 QR 结果失效
-  var qrInitErr = null; // 首次准备时的错误，缓存避免重复失败
+  var qrReady = null;
+  var qrSeq = 0;
+  var qrInitErr = null;
 
   var STATUS_ZH = {
     'loading tesseract core': '加载 OCR 引擎',
@@ -68,7 +56,6 @@
       var p = w.terminate();
       if (p && typeof p.catch === 'function') p.catch(function () {});
     } catch (e) {
-      /* 忽略 */
     }
   }
 
@@ -119,12 +106,6 @@
     return p;
   }
 
-  /**
-   * 扫描一张画布。
-   * @param {HTMLCanvasElement} canvas 原图尺寸的源画布
-   * @param {{onProgress?: Function}} opts
-   * @returns {Promise<{stale:boolean, text?:string, lines?:Array, candidates?:Array}>}
-   */
   function scan(canvas, opts) {
     opts = opts || {};
     var mySeq = ++scanSeq;
@@ -134,11 +115,13 @@
 
     var tesseractOk = false;
     var qrOk = false;
+    var barOk = false;
     var qrCount = 0;
+    var barCount = 0;
     var textErr = null;
     var qrErr = null;
+    var barErr = null;
 
-    // --- Tesseract 支路 ---
     var tesseractP = ensureWorker().then(function (w) {
       if (mySeq !== scanSeq) return null;
       return w.recognize(canvas, {}, { text: true, blocks: true });
@@ -151,52 +134,53 @@
       return null;
     });
 
-    // --- zxing QR 支路（尽可能并行） ---
     var qrP;
     if (isQRAvailable()) {
       qrP = ensureQR().then(function () {
-        if (mySeq !== scanSeq || myQrSeq !== qrSeq) return [];
-        return runQRNow(canvas, myQrSeq, 'qr');
-      }).then(function (list) {
-        if (mySeq !== scanSeq) return [];
-        qrOk = true;
-        return Array.isArray(list) ? list : [];
+        if (mySeq !== scanSeq || myQrSeq !== qrSeq) return { candidates: [], qrOk: true, barOk: true };
+        return runQRNow(canvas, myQrSeq);
+      }).then(function (res) {
+        if (mySeq !== scanSeq) return { candidates: [], qrOk: true, barOk: true };
+        // res = { candidates, qrOk, qrErr, barOk, barErr }
+        qrOk = res.qrOk !== false;
+        barOk = res.barOk !== false;
+        if (res.qrErr) qrErr = res.qrErr;
+        if (res.barErr) barErr = res.barErr;
+        return res;
       }).catch(function (err) {
         qrErr = err instanceof Error ? err : new Error(String(err));
-        return [];
+        return { candidates: [], qrOk: false, qrErr: qrErr, barOk: false, barErr: qrErr };
       });
     } else {
-      qrP = Promise.resolve([]);
+      qrP = Promise.resolve({ candidates: [], qrOk: false, barOk: false });
       qrErr = new Error('ZXingWASM 未加载');
+      barErr = new Error('ZXingWASM 未加载');
     }
 
     return Promise.allSettled([tesseractP, qrP]).then(function (settled) {
-      // 过期结果不能碰 busy —— 否则 A 的完成回调会把 B 正在扫描的 busy 清掉
       if (mySeq !== scanSeq) return { stale: true };
       busy = false;
 
-      // allSettled 返回 [{status:'fulfilled'|'rejected', value?, reason?}, ...]
       var tessRes = settled && settled[0] && settled[0].status === 'fulfilled' ? settled[0].value : null;
-      var qrList = settled && settled[1] && settled[1].status === 'fulfilled' ? settled[1].value : [];
+      var qrRes = settled && settled[1] && settled[1].status === 'fulfilled' ? settled[1].value : { candidates: [] };
 
       var data = tessRes && tessRes.data ? tessRes.data : {};
       var lines = tesseractOk ? buildLines(data.blocks) : [];
       var ocrCandidates = tesseractOk ? extractCandidates(lines, canvas.width, canvas.height) : [];
 
-      qrList = Array.isArray(qrList) ? qrList : [];
-      qrCount = qrList.length;
-      // qrOk 反映真正的 QR 扫描是否跑通（不是 count > 0）
-      if (!qrOk && !qrErr) qrOk = true; // 意外没标记的情况
+      var qrCandidates = (qrRes && Array.isArray(qrRes.candidates)) ? qrRes.candidates : [];
+      for (var i = 0; i < qrCandidates.length; i++) {
+        if (qrCandidates[i].isQR) qrCount++;
+        if (qrCandidates[i].isBarcode) barCount++;
+      }
 
-      // OCR 候选分配稳定 id：c0, c1, ...
       for (var i = 0; i < ocrCandidates.length; i++) {
         if (ocrCandidates[i].id == null) {
           ocrCandidates[i].id = 'c' + i;
         }
       }
 
-      // 合并两路：先文字后二维码
-      var allCandidates = ocrCandidates.concat(qrList);
+      var allCandidates = ocrCandidates.concat(qrCandidates);
 
       return {
         stale: false,
@@ -209,24 +193,26 @@
         qrOk: qrOk,
         qrCount: qrCount,
         qrErr: qrErr ? String(qrErr.message || qrErr) : null,
+        barOk: barOk,
+        barCount: barCount,
+        barErr: barErr ? String(barErr.message || barErr) : null,
         qrVersion: ZXING_VERSION
       };
     }).catch(function (err) {
-      // 过期结果同样不能碰 busy
       if (mySeq !== scanSeq) return { stale: true };
       busy = false;
-      // 两路整体 Promise.allSettled 理论上不会 reject，这里兜底
       textErr = err instanceof Error ? err : new Error(String(err));
       return {
         stale: false, text: '', lines: [], candidates: [],
         version: TESSERACT_VERSION,
         textOk: false, textErr: textErr.message,
-        qrOk: false, qrCount: 0, qrErr: null, qrVersion: ZXING_VERSION
+        qrOk: false, qrCount: 0, qrErr: null,
+        barOk: false, barCount: 0, barErr: null,
+        qrVersion: ZXING_VERSION
       };
     });
   }
 
-  // 取消当前识别：换图时调用，确保旧结果不会落到新图上
   function cancel() {
     scanSeq++;
     qrSeq++;
@@ -242,17 +228,10 @@
     }
   }
 
-  // ---------- QR 扫描（zxing-wasm / reader 3.1.8） ----------
-  // 来源：https://github.com/Sec-ant/zxing-wasm v3.1.8 · Apache-2.0
-  // 脚本已放在 vendor/zxing/zxing-wasm-reader.js，WASM 在 vendor/zxing/zxing_reader.wasm
   function isQRAvailable() {
     return !!(root && root.ZXingWASM && typeof root.ZXingWASM.prepareZXingModule === 'function');
   }
 
-  // 首次加载时准备 zxing 模块：显式覆盖 locateFile，强制从同源 vendor/zxing/ 取 WASM，
-  // 避免默认的 jsDelivr CDN 请求。
-  // 注意：IIFE 版 prepareZXingModule 可能同步返回 undefined（模块在后续 readBarcodes 调用时才真正加载 WASM），
-  // 所以这里统一包成 Promise 并做兜底判断。
   function ensureQR() {
     if (qrReady) return qrReady;
     if (!isQRAvailable()) {
@@ -274,14 +253,12 @@
           }
         }
       });
-      // prepareZXingModule 可能返回 Promise 或 undefined（同步）
       if (ret && typeof ret.then === 'function') {
         qrReady = ret.then(function () { return null; }).catch(function (err) {
           qrInitErr = err instanceof Error ? err : new Error(String(err));
           throw err;
         });
       } else {
-        // 同步版：模块将在首次 readBarcodes 时加载 WASM
         qrReady = Promise.resolve(null);
       }
     } catch (e) {
@@ -291,27 +268,50 @@
     return qrReady;
   }
 
-  // 从 ReadResult.position 的四角点计算包围矩形（含少量边距，限制在画布内）
-  // zxing 对 QRCode 返回四个角点：topLeft, topRight, bottomRight, bottomLeft
-  function cornersToRect(position, w, h) {
-    if (!position) return null;
-    var pts = [position.topLeft, position.topRight, position.bottomRight, position.bottomLeft];
+  function positionToRect(result, w, h) {
+    if (!result) return null;
+    var pos = result.position;
+    var pts = [];
+    if (pos.topLeft) pts.push(pos.topLeft);
+    if (pos.topRight) pts.push(pos.topRight);
+    if (pos.bottomRight) pts.push(pos.bottomRight);
+    if (pos.bottomLeft) pts.push(pos.bottomLeft);
+    if (pos.start) pts.push(pos.start);
+    if (pos.end) pts.push(pos.end);
+
     var xs = [], ys = [];
     for (var i = 0; i < pts.length; i++) {
-      if (!pts[i]) continue;
       var px = Number(pts[i].x);
       var py = Number(pts[i].y);
-      if (!isFinite(px) || !isFinite(py)) continue;
-      xs.push(px);
-      ys.push(py);
+      if (isFinite(px) && isFinite(py)) {
+        xs.push(px); ys.push(py);
+      }
     }
     if (!xs.length) return null;
+
     var x0 = Math.min.apply(null, xs);
     var x1 = Math.max.apply(null, xs);
     var y0 = Math.min.apply(null, ys);
     var y1 = Math.max.apply(null, ys);
-    // 略加边距：短边的 15%，至少 2 像素，最多 20 像素
-    var shortEdge = Math.max(1, Math.min(x1 - x0, y1 - y0));
+
+    if (pts.length <= 2) {
+      var dx = Math.max(1, x1 - x0);
+      var dy = Math.max(1, y1 - y0);
+      var thickness = Math.max(12, Math.round(Math.hypot(dx, dy) * 0.3));
+      if (dx >= dy) {
+        y0 -= thickness / 2;
+        y1 += thickness / 2;
+      } else {
+        x0 -= thickness / 2;
+        x1 += thickness / 2;
+      }
+    }
+
+    var ww = x1 - x0;
+    var hh = y1 - y0;
+    if (ww < 2 || hh < 2) return null;
+
+    var shortEdge = Math.min(ww, hh);
     var pad = Math.min(20, Math.max(2, Math.round(shortEdge * 0.15)));
     x0 = Math.max(0, Math.floor(x0 - pad));
     y0 = Math.max(0, Math.floor(y0 - pad));
@@ -320,8 +320,144 @@
     return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   }
 
-  // 真正的 QR 扫描 —— 输入是原图画布的 ImageData，返回候选数组
-  function runQRNow(canvas, mySeq, qrStartId) {
+  /**
+   * 对一维码的 rect 做条纹边界修正。
+   * 用户明确要求：
+   *   1) 以 ZXing 定位到的扫描位置为**锚点**，
+   *   2) 沿与该位置**连续的条纹**扩展，
+   *   3) 调整后的矩形必须**仍覆盖原扫码位置**，
+   *   4) 无法确认边界时**放弃修正**（由调用方在原位置提示用户手动补框）。
+   *
+   * 具体做法：
+   *   a. 在 rect 的 x 覆盖范围内对 ImageData 做 y 方向投影，得到每行黑色像素数；
+   *   b. 找出所有黑色像素比例超过阈值的**连续条纹段**（gap≥GAP_ROWS 视为不同段）；
+   *   c. 选中 **包含锚点（rect 中心 y）** 的那个段；
+   *   d. 在该段上下各加 5px 安全边界，作为修正后的 rect y 范围；
+   *   e. 如果修正后 rect 不再覆盖**整个 ZXing 原 bbox**，放弃（返回原 rect）。
+   * 这样就不会把相邻的深灰图形/面板/其他暗色区域合并进来。
+   */
+  function refineBarcodeRect(pos, rect, imageData, w, h) {
+    if (!rect || !imageData) return rect;
+
+    var sx = imageData.width;
+    var sy = imageData.height;
+    var data = imageData.data;
+
+    // 扫描范围：rect 的 x 范围 + 左右各 10% 扩张
+    var x0 = Math.max(0, rect.x);
+    var x1 = Math.min(sx, rect.x + rect.width);
+    var xPad = Math.round((x1 - x0) * 0.1);
+    var scanX0 = Math.max(0, x0 - xPad);
+    var scanX1 = Math.min(sx, x1 + xPad);
+    var scanW = scanX1 - scanX0;
+
+    if (scanW < 5) return rect;
+
+    var BLACK_RATIO = 0.02;    // 一行里至少 2% 黑色才算条码行
+    var MIN_CONSECUTIVE = 3;   // 至少连续 3 行才算条纹
+    var GAP_ROWS = 15;         // 15 行以上全白视为不同条纹段（隔离深灰面板）
+    var PAD = 10;              // 段外安全边界（遮盖框 canvas 下边界为 exclusive，
+                               // 需留足余量避免漏掉旋转条码的锥形尾部）
+
+    // 锚点：ZXing bbox 的 y 中心（必须落在最终 rect 内）
+    var anchorY = rect.y + rect.height / 2;
+    // 原 ZXing bbox 的 y 范围
+    var origY0 = rect.y;
+    var origY1 = rect.y + rect.height;
+
+    // 核心：用给定 THRESHOLD 找条纹段
+    function findSegs(THRESHOLD) {
+      // 对每一行算黑色像素数
+      var rowBlack = new Array(sy);
+      for (var py = 0; py < sy; py++) {
+        var count = 0;
+        for (var px = scanX0; px < scanX1; px++) {
+          var idx = (py * sx + px) * 4;
+          var gray = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+          if (gray < THRESHOLD) count++;
+        }
+        rowBlack[py] = count;
+      }
+
+      var segs = [];
+      var inSeg = false;
+      var gapCount = 0;
+      var segStart = 0, segEnd = 0;
+      for (var y = 0; y < sy; y++) {
+        var isBarRow = (rowBlack[y] / scanW) >= BLACK_RATIO;
+        if (isBarRow) {
+          if (!inSeg) { inSeg = true; segStart = y; gapCount = 0; }
+          segEnd = y; gapCount = 0;
+        } else {
+          if (inSeg) {
+            gapCount++;
+            if (gapCount >= GAP_ROWS) {
+              if (segEnd - segStart + 1 >= MIN_CONSECUTIVE) {
+                segs.push({ start: segStart, end: segEnd });
+              }
+              inSeg = false; gapCount = 0;
+            }
+          }
+        }
+      }
+      if (inSeg && segEnd - segStart + 1 >= MIN_CONSECUTIVE) {
+        segs.push({ start: segStart, end: segEnd });
+      }
+      return segs;
+    }
+
+    // 两档回退：先用严格阈值 180（保护深灰 panel 等真实暗色），
+    // segs 为空则放宽到 220（让浅色条纹 light-205 级也能被识别）
+    var segs = findSegs(180);
+    if (!segs.length) segs = findSegs(220);
+
+    // 选包含锚点 anchorY 的段；否则选重叠面积最大的段
+    var chosen = null;
+    for (var s = 0; s < segs.length; s++) {
+      var seg = segs[s];
+      if (anchorY >= seg.start && anchorY <= seg.end) { chosen = seg; break; }
+    }
+    if (!chosen) {
+      var bestOverlap = 0;
+      for (var s2 = 0; s2 < segs.length; s2++) {
+        var seg2 = segs[s2];
+        var ov = Math.max(0, Math.min(seg2.end + PAD, origY1) - Math.max(seg2.start - PAD, origY0));
+        if (ov > bestOverlap) { bestOverlap = ov; chosen = seg2; }
+      }
+    }
+
+    // 找不到可信条纹范围 → 放弃修正，标记 uncertain
+    if (!chosen) return { rect: rect, uncertain: true };
+
+    // 新 rect y = 原 ZXing bbox ∪ (chosen 段 ± PAD + 1 行保险)
+    var chosenY0 = Math.max(0, chosen.start - PAD);
+    var chosenY1 = Math.min(sy, chosen.end + PAD + 2); // +2 让 ceil 多 1 行保险
+    var newY0 = Math.min(origY0, chosenY0);
+    var newY1 = Math.max(origY1, chosenY1);
+    newY0 = Math.max(0, newY0);
+    newY1 = Math.min(sy, newY1);
+
+    var newHeight = newY1 - newY0;
+    if (newHeight < rect.height * 0.5) {
+      // 修正后反而更矮 → 放弃，标记 uncertain
+      return { rect: rect, uncertain: true };
+    }
+
+    return {
+      rect: { x: rect.x, y: newY0, width: rect.width, height: newHeight },
+      uncertain: false
+    };
+  }
+
+  function classifyBarcode(result) {
+    var fmt = String((result && (result.format || result.symbology)) || '');
+    if (/QRCode|DataMatrix|Aztec|PDF417/i.test(fmt)) {
+      return 'qr';
+    }
+    return 'bar';
+  }
+
+  function runQRNow(canvas, mySeq) {
     var w = canvas.width;
     var h = canvas.height;
     var ctx;
@@ -338,54 +474,95 @@
       throw new Error('无法读取 canvas ImageData: ' + (e && e.message ? e.message : e));
     }
 
-    var opts = {
-      formats: ['QRCode'],
-      tryHarder: true,
-      maxNumberOfSymbols: 20
-    };
-
-    // readBarcodes 是从 ImageData 直接读的路径
     var read = root.ZXingWASM.readBarcodes;
     if (typeof read !== 'function') {
       throw new Error('ZXingWASM.readBarcodes 不可用');
     }
 
-    return read(imageData, opts).then(function (results) {
-      if (mySeq !== qrSeq) return [];
-      results = Array.isArray(results) ? results : [];
+    var optsQR = { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 10 };
+    var optsBar = { formats: ['Code128', 'Code39', 'ITF'], tryHarder: true, maxNumberOfSymbols: 20 };
+
+    return Promise.allSettled([
+      read(imageData, optsQR),
+      read(imageData, optsBar)
+    ]).then(function (settled) {
+      if (mySeq !== qrSeq) return { candidates: [], qrOk: true, qrErr: null, barOk: true, barErr: null };
+
+      var qrSettled = settled[0] || { status: 'rejected', reason: new Error('QR 未扫') };
+      var barSettled = settled[1] || { status: 'rejected', reason: new Error('Bar 未扫') };
+
+      var qrOk = qrSettled.status === 'fulfilled';
+      var barOk = barSettled.status === 'fulfilled';
+      var qrErr = qrOk ? null : (qrSettled.reason instanceof Error ? qrSettled.reason : new Error(String(qrSettled.reason)));
+      var barErr = barOk ? null : (barSettled.reason instanceof Error ? barSettled.reason : new Error(String(barSettled.reason)));
+
+      var qrResults = qrOk ? (Array.isArray(qrSettled.value) ? qrSettled.value : []) : [];
+      var barResults = barOk ? (Array.isArray(barSettled.value) ? barSettled.value : []) : [];
+
       var out = [];
-      for (var i = 0; i < results.length; i++) {
-        var r = results[i];
+      var idx = 0;
+
+      // 先处理 QR 结果
+      for (var i = 0; i < qrResults.length; i++) {
+        var r = qrResults[i];
         if (!r) continue;
-        // 再次确认是 QRCode（readBarcodes 只扫我们指定的 formats）
-        if (r.format && /QR/i.test(String(r.format)) === false && r.symbology && /QR/i.test(String(r.symbology)) === false) continue;
-        var rect = cornersToRect(r.position, w, h);
+        var kind = classifyBarcode(r);
+        var rect = positionToRect(r, w, h);
         if (!rect || rect.width < 2 || rect.height < 2) continue;
-        // 去重：如果和已有的几乎重叠，跳过
+
+        out.push({
+          id: 'qr' + idx++,
+          key: kind,
+          category: '二维码',
+          text: '',
+          isQR: true,
+          isBarcode: false,
+          rect: rect,
+          checked: true
+        });
+      }
+
+      // 再处理条形码结果（独立去重）
+      for (var j = 0; j < barResults.length; j++) {
+        var br = barResults[j];
+        if (!br) continue;
+        var kindB = classifyBarcode(br);
+        var rectB = positionToRect(br, w, h);
+        if (!rectB || rectB.width < 2 || rectB.height < 2) continue;
+
+        // 条纹边界修正：返回 { rect, uncertain }
+        var refined = refineBarcodeRect(br.position, rectB, imageData, w, h);
+        rectB = refined.rect;
+        var uncertainB = !!refined.uncertain;
+
+        // 去重：和已有候选 IoU > 85% 的跳过
         var dup = false;
-        for (var j = 0; j < out.length; j++) {
-          var o = out[j].rect;
-          var ovW = Math.max(0, Math.min(o.x + o.width, rect.x + rect.width) - Math.max(o.x, rect.x));
-          var ovH = Math.max(0, Math.min(o.y + o.height, rect.y + rect.height) - Math.max(o.y, rect.y));
+        for (var k = 0; k < out.length; k++) {
+          var o = out[k].rect;
+          var ovW = Math.max(0, Math.min(o.x + o.width, rectB.x + rectB.width) - Math.max(o.x, rectB.x));
+          var ovH = Math.max(0, Math.min(o.y + o.height, rectB.y + rectB.height) - Math.max(o.y, rectB.y));
           var area = o.width * o.height;
           if (area > 0 && (ovW * ovH) / area > 0.85) { dup = true; break; }
         }
         if (dup) continue;
+
         out.push({
-          id: qrStartId + i, // 例如 qr0, qr1 —— 和 OCR 的 c0 不会重复
-          key: 'qr',
-          category: '二维码',
-          text: '',           // 不暴露二维码内容
-          isQR: true,
-          rect: rect,
-          checked: true      // 默认勾选
+          id: 'bar' + idx++,
+          key: kindB,
+          category: '条形码',
+          text: '',
+          isQR: false,
+          isBarcode: true,
+          rect: rectB,
+          uncertain: uncertainB,
+          checked: false // 条形码默认不勾选
         });
       }
-      return out;
+
+      return { candidates: out, qrOk: qrOk, qrErr: qrErr, barOk: barOk, barErr: barErr };
     });
   }
 
-  // ---------- 结果解析 ----------
   function bboxUnion(a, b) {
     if (!a) return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 };
     if (!b) return a;
@@ -416,7 +593,6 @@
     };
   }
 
-  // 把 recognize 的 blocks 结构展平为按阅读顺序排列的行
   function buildLines(blocks) {
     var lines = [];
     if (!blocks || !blocks.length) return lines;
@@ -455,7 +631,6 @@
     return lines;
   }
 
-  // ---------- 字段标签 ----------
   var FIELD_DEFS = [
     { key: 'address', re: /收件地址|收货地址|详细地址|地址/ },
     { key: 'tracking', re: /运单号|快递单号|物流单号|运单编号|快递号/ },
@@ -508,7 +683,6 @@
       }
     }
 
-    // 同一位置优先保留更长的标签（如「收件地址」优先于「地址」）
     all.sort(function (a, b) {
       return (a.start - b.start) || ((b.end - b.start) - (a.end - a.start));
     });
@@ -524,7 +698,6 @@
     return kept;
   }
 
-  // ---------- 文本与坐标工具 ----------
   var SEP_RE = /[\s:：,，、;；|｜·.。\-—_()（）[\]【】“”"'‘’「」『』]/;
 
   function trimRange(compact, start, end) {
@@ -557,7 +730,6 @@
   };
   var NEUTRAL_RE = /[\s\-—–_.,，。()（）+]/;
 
-  // 允许号码被空格或连字符分隔，同时把常见 OCR 误识别的字符还原成数字
   function scanDigitRuns(compact) {
     var runs = [];
     var cur = null;
@@ -570,7 +742,6 @@
         cur.last = i;
       } else if (cur) {
         if (NEUTRAL_RE.test(ch)) {
-          // 分隔符保留在区间内，但不计入数字
         } else {
           runs.push(cur);
           cur = null;
@@ -617,7 +788,6 @@
     return labels[0].start <= lead.start;
   }
 
-  // 标签行缺少同行值时，优先取同一行右侧的相邻文本块，其次取紧邻的下一行
   function findNeighborLine(lines, line) {
     var lh = line.height || 1;
     var lineWidth = Math.max(1, line.bbox.x1 - line.bbox.x0);
@@ -629,7 +799,6 @@
       var other = lines[i];
       if (other === line) continue;
 
-      // 同一行右侧：垂直区间明显重叠，且位于标签行右侧不远处
       var vOverlap = Math.min(line.bbox.y1, other.bbox.y1) - Math.max(line.bbox.y0, other.bbox.y0);
       var minHeight = Math.min(line.bbox.y1 - line.bbox.y0, other.bbox.y1 - other.bbox.y0) || 1;
       var hGap = other.bbox.x0 - line.bbox.x1;
@@ -666,18 +835,12 @@
     return best;
   }
 
-  // ---------- 号码类字段的取值 ----------
-  // 叙述句（如「请勿泄露取件码给其他人」）不作为字段
   var NARRATIVE_RE = /请勿|切勿|不要|勿|泄露|泄漏|告知|转发|分享|告诉|妥善保管|保管|注意|出示|输入|查看/;
 
-  // 取件码/验证码/付款账号/收款账号的值以这些状态词开头时，视为没有可用值
   var STATUS_WORD_RE = /^(暂未生成|待生成|尚未生成|已失效|未生成|已过期|已使用|暂无|未填写|待提供|未绑定|未开通|未设置|无)/;
 
-  // 相邻文字块以这些普通字段开头时，属于其他字段
   var ORDINARY_LABEL_RE = /^(日期|时间|金额|价格|运费|合计|总计|小计|应付|实付|付款|下单时间|下单日期|创建时间|订单时间|发货时间|支付时间|交易时间)/;
 
-  // 只判断紧跟标签的首个值本身是否为日期、时间或金额；
-  // 号码后面的「有效期至」「请于……前领取」等说明不影响前面的有效号码
   var DATE_START_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日?)/;
   var TIME_START_RE = /^\d{1,2}[:：]\d{2}/;
   var AMOUNT_START_RE = /^[¥￥$]?\d+[.,]\d{1,2}/;
@@ -686,7 +849,6 @@
     return NARRATIVE_RE.test(compact.slice(Math.max(0, pos - 8), pos));
   }
 
-  // 扫描连续允许字符片段，并去掉首尾空格/连字符
   function scanCharSpans(seg, allowedRe) {
     var spans = [];
     var cur = null;
@@ -717,7 +879,6 @@
     return out;
   }
 
-  // 在值区段内定位符合字段格式的号码，返回原图字符区间
   function findFieldToken(key, seg, offset) {
     var i, s, spans;
 
@@ -796,8 +957,6 @@
     }
 
     if (key === 'payaccount' || key === 'recvaccount') {
-      // 付款/收款账号：可含字母、数字、空格、连字符；去分隔符后长度 8~25 且含数字
-      // 覆盖 6222 8888 1234 5678 这类分组银行卡号，以及 ACC-9912-4478 这类带连字符账号
       spans = scanCharSpans(seg, /[0-9A-Za-z \-]/);
       for (i = 0; i < spans.length; i++) {
         s = spans[i];
@@ -818,45 +977,32 @@
     payaccount: true, recvaccount: true
   };
 
-  // 昵称/群昵称值区段的截断触发条件：
-  // 只在独立完整的时间/金额/日期格式处截断（避免「今天也要喝茶」里的「今天」被误切）。
-  // 「昨天/今天/刚刚/星期X/礼拜X」只有后跟 HH:MM 时间戳时才视为时间前缀。
   var NICKNAME_TIME_PREFIX_RE = /(?:昨天|今天|刚刚|星期[一二三四五六日天]?|礼拜[一二三四五六日天]?)(?=\d{1,2}[:：])/;
   var NICKNAME_STOP_RE = /\d{1,2}[:：]\d{2}(?:[:：]\d{2})?|[¥￥$]|\d{4}[-/.年]/;
 
-  // 把标签后的值区段精炼为最终候选（号码类取具体号码，姓名/地址取整段）
   function refineValue(key, line, start, end) {
     var segment = line.compact.slice(start, end);
 
     if (key === 'pickup' || key === 'code') {
       var value = segment.replace(/^[\s:：]+/, '');
 
-      // 状态词开头：视为没有可用值，不能跳过状态词去抓后面的数字
       if (STATUS_WORD_RE.test(value)) return null;
 
-      // 同一行或相邻文字块是日期、金额等普通字段
       if (ORDINARY_LABEL_RE.test(value)) return null;
 
-      // 仅当紧跟标签的首个值本身是日期、时间或金额时才排除；
-      // 值后面的说明文字（有效期、领取截止时间等）不参与判断
       if (DATE_START_RE.test(value) || TIME_START_RE.test(value) || AMOUNT_START_RE.test(value)) return null;
     }
 
     if (key === 'payaccount' || key === 'recvaccount') {
-      // 去掉紧跟标签的冒号/空格
       var pTrim = 0;
       while (pTrim < segment.length && /^[\s:：]+$/.test(segment.charAt(pTrim))) pTrim++;
       var pValue = segment.slice(pTrim);
 
-      // 状态词开头：无可用值（暂无 / 未填写 / 待提供 / 未绑定 等）
       if (STATUS_WORD_RE.test(pValue)) return null;
 
-      // 紧跟的是普通字段（付款时间、金额、日期 等）：没有账号值
       if (ORDINARY_LABEL_RE.test(pValue)) return null;
       if (DATE_START_RE.test(pValue) || TIME_START_RE.test(pValue) || AMOUNT_START_RE.test(pValue)) return null;
 
-      // 值区段内部出现下一个普通字段标签时，在它之前截断，
-      // 防止 findFieldToken 越过「付款时间」去抓后面的日期数字
       var pOrd = pValue.search(/(?:付款时间|收款时间|付款日期|收款日期|付款金额|收款金额|金额|¥|￥|日期|时间)/);
       if (pOrd >= 0) {
         segment = segment.slice(0, pTrim + pOrd);
@@ -865,20 +1011,17 @@
     }
 
     if (key === 'nickname') {
-      // 去掉紧跟标签的冒号/空格
       var trimL = 0;
       while (trimL < segment.length && /^[\s:：]+$/.test(segment.charAt(trimL))) trimL++;
       segment = segment.slice(trimL);
       start += trimL;
 
-      // 先处理独立的时间前缀（「昨天 20:15」里的「昨天」后面紧跟 HH:MM）：
-      // 把它们视为时间的一部分，在它们之前截断。
       var prefStop = -1;
       var prefRe = new RegExp(NICKNAME_TIME_PREFIX_RE.source + '|' + NICKNAME_STOP_RE.source, 'g');
       var pm;
       while ((pm = prefRe.exec(segment))) {
         prefStop = pm.index;
-        break; // 取第一个匹配
+        break;
       }
       if (prefStop >= 0) {
         segment = segment.slice(0, prefStop);
@@ -949,7 +1092,6 @@
     var clean = String(text || '').replace(/\s+/g, '');
     if (!clean) return;
 
-    // 同类候选若高度重叠，只保留一个
     for (var i = 0; i < list.length; i++) {
       if (list[i].key === key && overlapRatio(list[i].rect, rect) > 0.5) return;
     }
@@ -964,7 +1106,6 @@
     });
   }
 
-  // 从行集合中提取候选字段（坐标为原图像素）
   function extractCandidates(lines, imgW, imgH) {
     var out = [];
     if (!lines || !lines.length || !imgW || !imgH) return out;
@@ -976,7 +1117,6 @@
       for (var j = 0; j < labels.length; j++) {
         var lab = labels[j];
 
-        // 叙述句中的「取件码」「验证码」不参与识别
         if ((lab.key === 'pickup' || lab.key === 'code') && hasNarrativeBefore(line.compact, lab.start)) {
           continue;
         }
@@ -1005,7 +1145,6 @@
         }
       }
 
-      // 不依赖标签，直接识别手机号
       var phones = findPhones(line);
       for (var k = 0; k < phones.length; k++) {
         pushCandidate(out, 'phone', phones[k].text, phones[k].rect, imgW, imgH);
