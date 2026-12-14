@@ -5,24 +5,32 @@
   var MAX_SIDE = 8192;
   var MAX_PIXELS = 24000000;
 
-  var SUPPORTED_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif'];
+  var SUPPORTED_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'avif', 'heic', 'heif'];
   var SUPPORTED_MIMES = {
     'image/png': 1,
     'image/jpeg': 1,
     'image/webp': 1,
     'image/bmp': 1,
-    'image/avif': 1
+    'image/avif': 1,
+    'image/heic': 1,
+    'image/heif': 1,
+    'image/heic-sequence': 1,
+    'image/heif-sequence': 1
   };
   var MIME_TO_MAGIC = {
     'image/png': 'png',
     'image/jpeg': 'jpg',
     'image/webp': 'webp',
     'image/bmp': 'bmp',
-    'image/avif': 'avif'
+    'image/avif': 'avif',
+    'image/heic': 'heif',
+    'image/heif': 'heif',
+    'image/heic-sequence': 'heif',
+    'image/heif-sequence': 'heif'
   };
-  var KNOWN_UNSUPPORTED_EXTS = ['heic', 'heif', 'tiff', 'gif'];
+  var KNOWN_UNSUPPORTED_EXTS = ['tiff', 'gif'];
 
-  var ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.bmp,.avif';
+  var ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/bmp,image/avif,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.bmp,.avif,.heic,.heif';
 
   var canvas = document.getElementById('canvas');
   var ctx = canvas.getContext('2d');
@@ -83,9 +91,11 @@
 
   function setStatus(msg, type) {
     statusEl.textContent = msg || '';
-    statusEl.classList.remove('is-success', 'is-error');
+    statusEl.classList.remove('is-success', 'is-error', 'is-warn', 'is-info');
     if (type === 'success') statusEl.classList.add('is-success');
     else if (type === 'error') statusEl.classList.add('is-error');
+    else if (type === 'warn') statusEl.classList.add('is-warn');
+    else if (type === 'info') statusEl.classList.add('is-info');
   }
 
   function showImageError(msg) {
@@ -331,6 +341,8 @@
         return { ok: b[0] === 0x42 && b[1] === 0x4D };
       case 'avif':
         return await checkAvifMagic(file, b);
+      case 'heif':
+        return await checkHeifMagic(file, b);
       default:
         return { ok: true };
     }
@@ -394,6 +406,63 @@
     return { ok: false, reason: 'ISOBMFF ftyp 不含 avif brand (brands=' + brands.join(',') + ')' };
   }
 
+  // HEIC / HEIF 品牌集合（ISOBMFF ftyp major 或 compatible brand 命中任一即可）
+  var HEIF_BRANDS = [
+    'heic', 'heix', // HEIF Image Container
+    'hevc', 'hevx', // HEVC
+    'hev1', 'hev2', // HEVC image item
+    'hvc1', 'hvc2', // HEVC item variants
+    'mif1', // HEIF brand (may contain AVIF too; decoder 接管)
+    'msf1'  // stereo HEIF
+  ];
+
+  async function checkHeifMagic(file, head) {
+    if (head.length < 8) return { ok: false, reason: '文件头太短，无法识别 ISOBMFF box' };
+    if (head[4] !== 0x66 || head[5] !== 0x74 || head[6] !== 0x79 || head[7] !== 0x70) {
+      return { ok: false, reason: '不是 ISOBMFF (ftyp)' };
+    }
+
+    var boxSize = (head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
+    if (boxSize === 0) return { ok: false, reason: 'ftyp box size 非法 (boxSize=0)' };
+    if (boxSize === 1) {
+      if (head.length < 16) return { ok: false, reason: 'extended ftyp size 需要 16 字节文件头' };
+      boxSize = 0;
+      for (var k = 8; k < 16; k++) boxSize = boxSize * 256 + head[k];
+    }
+    if (boxSize < 16) return { ok: false, reason: 'ftyp box size 过小 (' + boxSize + ')' };
+
+    try {
+      var fileSize = file.size || 0;
+      if (fileSize > 0 && boxSize > fileSize) {
+        return { ok: false, reason: 'ftyp box size=' + boxSize + ' 超出文件长度 ' + fileSize };
+      }
+    } catch (e) {}
+
+    var data = head;
+    if (boxSize > data.length) {
+      try {
+        var restBuf = await file.slice(data.length, boxSize).arrayBuffer();
+        var merged = new Uint8Array(boxSize);
+        merged.set(data);
+        merged.set(new Uint8Array(restBuf), data.length);
+        data = merged;
+      } catch (e) {
+        return { ok: false, unreadable: true };
+      }
+    }
+
+    var major = String.fromCharCode(data[8], data[9], data[10], data[11]).toLowerCase();
+    if (HEIF_BRANDS.indexOf(major) >= 0) return { ok: true };
+
+    for (var p = 16; p + 4 <= boxSize; p += 4) {
+      var cb = String.fromCharCode(data[p], data[p+1], data[p+2], data[p+3]).toLowerCase();
+      if (cb === '\x00\x00\x00\x00') break;
+      if (HEIF_BRANDS.indexOf(cb) >= 0) return { ok: true };
+    }
+
+    return { ok: false, reason: 'ISOBMFF ftyp 不含 HEIC/HEIF brand (major=' + major + ')' };
+  }
+
   function checkFileFormat(file) {
     var mime = (file.type || '').toLowerCase();
     var ext = extOf(file.name);
@@ -402,33 +471,28 @@
       if (SUPPORTED_MIMES[mime]) {
         return { ok: true, via: 'mime', ext: MIME_TO_MAGIC[mime] };
       }
-      if (mime === 'image/heic' || mime === 'image/heif' || mime === 'image/heic-sequence' || mime === 'image/heif-sequence') {
-        return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
-      }
       return { ok: false, reason:
-        '当前浏览器不支持这种图片格式（' + mime + '），请改用 PNG / JPG / WebP / BMP / AVIF' };
+        '当前浏览器不支持这种图片格式（' + mime + '），请改用 ' + ACCEPT_LABEL };
     }
 
     if (ext) {
-      if (ext === 'heic' || ext === 'heif') {
-        return { ok: false, reason: '当前版本暂不支持 HEIC / HEIF' };
-      }
       if (KNOWN_UNSUPPORTED_EXTS.indexOf(ext) >= 0) {
         return { ok: false, reason:
-          '当前版本暂不支持 .' + ext.toUpperCase() + ' 格式，请改用 PNG / JPG / WebP / BMP / AVIF' };
+          '当前版本暂不支持 .' + ext.toUpperCase() + ' 格式，请改用 ' + ACCEPT_LABEL };
       }
       if (SUPPORTED_EXTS.indexOf(ext) >= 0) {
-        return { ok: true, via: 'ext', ext: ext };
+        var magicExt = (ext === 'heic' || ext === 'heif') ? 'heif' : ext;
+        return { ok: true, via: 'ext', ext: magicExt };
       }
       return { ok: false, reason:
-        '不支持的图片格式（.' + ext + '），请选择 PNG / JPG / WebP / BMP / AVIF' };
+        '不支持的图片格式（.' + ext + '），请选择 ' + ACCEPT_LABEL };
     }
 
     return { ok: false, reason:
-      '无法识别的图片格式，请选择带扩展名的 PNG / JPG / WebP / BMP / AVIF 文件' };
+      '无法识别的图片格式，请选择带扩展名的 ' + ACCEPT_LABEL + ' 文件' };
   }
 
-  var ACCEPT_LABEL = 'PNG / JPG / WebP / BMP / AVIF';
+  var ACCEPT_LABEL = 'PNG / JPG / WebP / BMP / AVIF / HEIC / HEIF';
 
   async function importFile(file) {
     if (!file) return;
@@ -451,7 +515,7 @@
       } else {
         failImport(
           '文件头与声明的图片格式不匹配' +
-          '，请确认文件内容与扩展名一致或改用 PNG / JPG / WebP / BMP / AVIF' +
+          '，请确认文件内容与扩展名一致或改用 ' + ACCEPT_LABEL +
           (magic.reason ? '（' + magic.reason + '）' : '')
         );
       }
@@ -459,6 +523,12 @@
     }
 
     hideImageError();
+
+    // HEIC / HEIF 需要备用解码器
+    if (fmt.ext === 'heif') {
+      await importHeif(file, seq);
+      return;
+    }
 
     var url = URL.createObjectURL(file);
     var img = null;
@@ -533,7 +603,7 @@
       if (seq !== importSeq) return;
       var ext = extOf(file.name);
       var more = '';
-      if (ext === 'webp' || ext === 'avif' || ext === 'bmp') {
+      if (ext === 'webp' || ext === 'avif' || ext === 'bmp' || ext === 'heic' || ext === 'heif') {
         more = '，当前浏览器可能不支持这种 ' + ext.toUpperCase() + ' 编码变体';
       }
       failImport('图片无法打开（' + file.name + more + '），请改用 ' + ACCEPT_LABEL);
@@ -545,6 +615,283 @@
         }
       }
     }
+  }
+
+  // ---------- HEIC / HEIF 解码 ----------
+
+  // libheif-js 模块的全局 Promise，避免并发时重复加载
+  // 注意：libheif-bundle.js 暴露的是工厂函数（需要调用才能拿到 HeifDecoder 等）
+  var libheifLoadPromise = null;
+  var libheifNs = null; // 缓存已经调用过的 namespace
+
+  function vendorRel(rel) {
+    if (typeof document !== 'undefined' && document.baseURI) {
+      return new URL(rel, document.baseURI).href;
+    }
+    return rel;
+  }
+
+  // 懒加载 libheif-wasm 浏览器 bundle（固定版本 1.23.7，同源加载）
+  // bundle 暴露的是工厂函数；调用一次拿到 HeifDecoder / HeifImage 命名空间
+  function loadLibheif() {
+    if (libheifNs) return Promise.resolve(libheifNs);
+
+    // 关键：**在途请求直接复用**，不要把尚未 settle 的 promise 清掉。
+    // 人为延迟脚本加载后连续选两张 HEIC —— 应只插入一次 <script>，
+    // 所有并发调用共享同一个 promise。失败后我们在 reject 回调里
+    // 手动 libheifLoadPromise = null，让下一次选图能重新拉。
+    if (libheifLoadPromise) return libheifLoadPromise;
+
+    function resolveFactory(factory) {
+      try {
+        libheifNs = factory(); // 调用工厂拿到 namespace
+        if (libheifNs && typeof libheifNs.HeifDecoder === 'function') {
+          return libheifNs;
+        }
+      } catch (e) {
+        // fall through
+      }
+      return null;
+    }
+
+    // 已经加载过？检查 window / 全局
+    var cand = null;
+    if (window.libheif) cand = window.libheif;
+    else if (typeof libheif !== 'undefined') cand = libheif;
+
+    if (cand) {
+      var ns = resolveFactory(cand);
+      if (ns) return Promise.resolve(ns);
+      // factory 可用但调不出来 → 说明 bundle 有问题；清掉让下一次重载
+      libheifNs = null;
+    }
+
+    libheifLoadPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = vendorRel('vendor/heif/libheif-bundle.js');
+      script.async = true;
+      script.onload = function () {
+        // 等 bundle 执行完毕（async + load 事件应已就绪）
+        setTimeout(function () {
+          var factory = window.libheif || (typeof libheif !== 'undefined' ? libheif : null);
+          if (!factory) {
+            libheifLoadPromise = null; // 清掉挂掉的 promise，下一次可重试
+            reject(new Error('libheif bundle 已加载但全局工厂函数不可用'));
+            return;
+          }
+          var ns = resolveFactory(factory);
+          if (ns) {
+            // 成功，缓存已就绪；不清理 promise（后续所有调用都吃 resolve）
+            resolve(ns);
+          } else {
+            libheifLoadPromise = null;
+            reject(new Error('libheif 工厂函数调用失败或 HeifDecoder 不可用'));
+          }
+        }, 20);
+      };
+      script.onerror = function () {
+        // 移除失败的 <script> DOM 节点，让下一次重试能重新 append
+        try { script.remove(); } catch (e) {}
+        libheifLoadPromise = null;
+        reject(new Error('libheif bundle 加载失败（同源 fetch 失败）'));
+      };
+      document.head.appendChild(script);
+    });
+
+    return libheifLoadPromise;
+  }
+
+  async function decodeHeifViaLibheif(file) {
+    var libheif = await loadLibheif();
+
+    var buf;
+    try {
+      buf = await file.arrayBuffer();
+    } catch (e) {
+      throw new Error('无法读取 HEIC 文件内容: ' + (e && e.message || e));
+    }
+
+    var data;
+    try {
+      var decoder = new libheif.HeifDecoder();
+      data = decoder.decode(new Uint8Array(buf));
+    } catch (err) {
+      throw new Error('libheif 无法解析该文件（' + (err && err.message || '未知错误') + '）');
+    }
+
+    if (!data || data.length === 0) {
+      throw new Error('文件内没有可解码的图片项');
+    }
+
+    // 选主图：优先 is_primary()，否则第一张
+    var primary = null;
+    for (var i = 0; i < data.length; i++) {
+      try {
+        if (data[i].is_primary()) { primary = data[i]; break; }
+      } catch (e) { /* some builds may not expose is_primary */ }
+    }
+    if (!primary) primary = data[0];
+
+    var w, h;
+    try {
+      w = primary.get_width();
+      h = primary.get_height();
+    } catch (e) {
+      throw new Error('无法读取 HEIC 图片尺寸');
+    }
+
+    if (!w || !h) throw new Error('HEIC 图片尺寸异常: ' + w + 'x' + h);
+
+    // libheif 已自动应用 imir 变换，所以 canvas 直接用 w/h
+    return { image: primary, width: w, height: h };
+  }
+
+  async function importHeif(file, seq) {
+    var url = URL.createObjectURL(file);
+    var nativeOK = false;
+
+    // 第一档：尝试浏览器原生解码（Safari、Chrome 106+ 部分支持）
+    // 用 try/finally 保证 URL 不管在哪条路径都被释放：
+    //   - seq 过期 return → finally 里 revoke
+    //   - 用户取消 confirm → finally 里 revoke
+    //   - 尺寸超限 → finally 里 revoke
+    //   - loadImage 抛错 → catch 转第二档；finally 里 revoke
+    try {
+      var img = await loadImage(url);
+      if (seq !== importSeq) return;
+      if (!img.naturalWidth || !img.naturalHeight) throw new Error('invalid size');
+
+      var w = img.naturalWidth;
+      var h = img.naturalHeight;
+
+      if (w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) {
+        failImport(
+          'HEIC 图片尺寸过大（' + w + ' × ' + h + '），请重新选择 ' + ACCEPT_LABEL
+        );
+        return;
+      }
+
+      if (masks.length > 0) {
+        var ok = window.confirm('更换图片将清空已添加的遮盖，确定继续吗？');
+        if (!ok) {
+          setStatus('已取消更换，保留当前图片与遮盖');
+          return;
+        }
+      }
+
+      var tmpCanvas = document.createElement('canvas');
+      tmpCanvas.width = w; tmpCanvas.height = h;
+      var tmpCtx = tmpCanvas.getContext('2d');
+      tmpCtx.drawImage(img, 0, 0);
+
+      finishSourceImport(tmpCanvas, tmpCtx, file, w, h, seq);
+      nativeOK = true;
+      return;
+    } catch (nativeErr) {
+      // 原生解码失败 → 继续走 libheif 备用路径
+      if (seq !== importSeq) return;
+    } finally {
+      try { URL.revokeObjectURL(url); } catch (e) {}
+    }
+
+    if (nativeOK) return; // finishSourceImport 里已处理
+
+    // 第二档：libheif-js WASM 解码
+    // 原则：解码一返回就把 primary 记进清理作用域，任何提前 return 路径 finally 都能释放
+    var primary = null;
+    try {
+      setStatus('正在加载 HEIC 解码器…', 'info');
+      var heif = await decodeHeifViaLibheif(file);
+      primary = heif.image; // ★ 立即纳入 finally 清理
+
+      if (seq !== importSeq) return;
+
+      // 尺寸检查（libheif 返回的 w/h 已应用旋转）
+      if (heif.width > MAX_SIDE || heif.height > MAX_SIDE) {
+        failImport(
+          'HEIC 图片单边超过 ' + MAX_SIDE + ' 像素（实际 ' + heif.width + ' × ' + heif.height + '）'
+        );
+        return;
+      }
+      if (heif.width * heif.height > MAX_PIXELS) {
+        failImport(
+          'HEIC 图片总像素超过 ' + (MAX_PIXELS / 10000) + ' 万（实际 ' +
+          (heif.width * heif.height / 10000 | 0) + ' 万）'
+        );
+        return;
+      }
+
+      if (masks.length > 0) {
+        var ok2 = window.confirm('更换图片将清空已添加的遮盖，确定继续吗？');
+        if (!ok2) { setStatus('已取消更换，保留当前图片与遮盖'); return; }
+      }
+
+      var tmpCanvas2 = document.createElement('canvas');
+      tmpCanvas2.width = heif.width;
+      tmpCanvas2.height = heif.height;
+      var tmpCtx2 = tmpCanvas2.getContext('2d');
+      var imgData = tmpCtx2.createImageData(heif.width, heif.height);
+
+      await new Promise(function (resolve, reject) {
+        try {
+          primary.display(imgData, function (displayData) {
+            if (!displayData) reject(new Error('HEIC 解码输出为空'));
+            else resolve();
+          });
+        } catch (err) { reject(err); }
+      });
+
+      tmpCtx2.putImageData(imgData, 0, 0);
+      finishSourceImport(tmpCanvas2, tmpCtx2, file, heif.width, heif.height, seq);
+    } catch (err) {
+      if (seq !== importSeq) return;
+      failImport(
+        'HEIC / HEIF 文件无法打开（' + file.name + '）' +
+        (err && err.message ? '：' + err.message : '') +
+        '。当前浏览器对这种编码变体支持有限，或文件已损坏。'
+      );
+    } finally {
+      // 释放 libheif 图像句柄，避免跨多次导入累积内存
+      if (primary && typeof primary.free === 'function') {
+        try { primary.free(); } catch (e) {}
+      }
+    }
+  }
+
+  // 把解码好的 tmpCanvas 接入主画布，清状态、启动扫描
+  // 由原生解码分支和 libheif 分支共享
+  // 必须保留 seq 竞态检查：慢速解码期间换图 → 旧结果不能覆盖新图
+  function finishSourceImport(tmpCanvas, tmpCtx, file, w, h, seq) {
+    if (seq !== importSeq) return;
+
+    if (window.FaTuQianOcr) window.FaTuQianOcr.cancel();
+    scanToken++;
+    candidates = [];
+    ocrState = 'idle';
+
+    sourceCanvas = tmpCanvas;
+    sourceCtx = tmpCtx;
+    canvas.width = w;
+    canvas.height = h;
+
+    hasImage = true;
+    imageInfo = { name: file.name, width: w, height: h };
+    masks = [];
+    uncertainBarSaved = 0;
+    draft = null;
+    drawing = false;
+    activePointerId = null;
+    startPoint = null;
+    erasePointerId = null;
+    eraseStartClient = null;
+    eraseMoved = false;
+    setTool('select');
+
+    updateUI();
+    redraw();
+    setStatus('已载入 ' + file.name + '（' + w + ' × ' + h + '）', 'success');
+
+    startAutoScan();
   }
 
   function toSourcePoint(clientX, clientY, clampResult) {

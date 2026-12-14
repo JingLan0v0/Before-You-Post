@@ -413,6 +413,8 @@ body {
 }
 .status.is-success { color: var(--success); }
 .status.is-error   { color: var(--danger); }
+.status.is-warn    { color: #a67c00; }
+.status.is-info    { color: #3a6ea5; }
 
 .mobile-bar { display: none; }
 
